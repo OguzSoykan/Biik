@@ -58,17 +58,29 @@ BiIK/
 | `Sertifika` | Sertifika | `name`, `yil?` |
 | `Proje` | Proje | `name`, `aciklama?` |
 
-### Relation Tipleri ve Yönleri (tam olarak bu 7 tip)
+### Relation Tipleri ve Yönleri (12 tip)
+
+**Aday merkezli (7 tip)**
 
 | Tip | Source | Target | Properties |
 |-----|--------|--------|------------|
-| `SAHIP` | Aday | Yetenek | `seviye?`, `sure_yil?` |
+| `SAHIP` | Aday | Yetenek | `seviye?` (novice/intermediate/expert), `sure_yil?` |
 | `CALISTI` | Aday | Sirket | `rol?`, `baslangic?`, `bitis?` |
 | `POZISYONUNDA` | Aday | Pozisyon | `baslangic?`, `bitis?` |
 | `MEZUN` | Aday | Egitim | `derece?`, `mezuniyet_yili?` |
 | `TAMAMLADI` | Aday | Sertifika | `yil?` |
 | `PROJEDE_YER_ALDI` | Aday | Proje | `rol?` |
 | `KULLANDI` | Proje | Yetenek | — |
+
+**Bağlam ilişkileri (5 tip) — CV'de açıkça ima ediliyorsa**
+
+| Tip | Source | Target | Açıklama |
+|-----|--------|--------|----------|
+| `SERTIFIKA_KANITLAR` | Sertifika | Yetenek | Sertifika hangi skill'i kanıtlıyor |
+| `EGITIM_KAZANDIRDI` | Egitim | Yetenek | Eğitim hangi teknik skill'leri kapsadı |
+| `POZISYON_GEREKTIRIYOR` | Pozisyon | Yetenek | Pozisyon hangi skill'leri gerektirdi |
+| `PROJE_SIRKET` | Proje | Sirket | Proje hangi şirkette yapıldı |
+| `POZISYON_SIRKET` | Pozisyon | Sirket | Pozisyon hangi şirkette tutuldu |
 
 ### ID Formatı
 

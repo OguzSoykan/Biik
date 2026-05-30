@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import candidates, convert, embed, extract, ingest, jobs, process, reindex, write
+from api.routes import candidates, convert, embed, extract, ingest, jobs, process, recommend, reindex, search, write
 
 load_dotenv()
 
@@ -78,6 +78,8 @@ app.include_router(extract.router, tags=["extract"])
 app.include_router(embed.router, tags=["embed"])
 app.include_router(write.router, tags=["write"])
 app.include_router(reindex.router, tags=["reindex"])
+app.include_router(search.router, tags=["search"])
+app.include_router(recommend.router, tags=["recommend"])
 app.include_router(process.router, tags=["process"])
 
 

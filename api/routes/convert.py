@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import fitz  # pymupdf
+from docx import Document as DocxDocument
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -52,6 +53,31 @@ async def run_convert(filename: str) -> dict:
             return dest_name
 
         await asyncio.to_thread(_convert_pdf)
+        return {"filename": dest_name, "cached": False, "status": "converted"}
+
+    if suffix == ".docx":
+        dest_name = f"{stem}.json"
+        dest = DATA_DIR / dest_name
+        if dest.exists():
+            return {"filename": dest_name, "cached": True, "status": "converted"}
+
+        def _convert_docx():
+            doc = DocxDocument(str(src))
+            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            # Tablo hücrelerini de çek
+            for table in doc.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        if cell.text.strip():
+                            paragraphs.append(cell.text.strip())
+            text = "\n".join(paragraphs)
+            dest.write_text(
+                json.dumps({"text": text, "annotations": []}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            return dest_name
+
+        await asyncio.to_thread(_convert_docx)
         return {"filename": dest_name, "cached": False, "status": "converted"}
 
     raise ValueError(f"Desteklenmeyen dosya türü: '{suffix}'.")

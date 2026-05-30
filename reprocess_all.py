@@ -1,12 +1,20 @@
 """
-Tüm CV'leri baştan işler: convert → extract → embed → write
-Çalıştırma: python reprocess_all.py
+Tüm CV'leri data/ üzerinden baştan işler: extract → embed → write
+
+Çalıştırma:
+  python reprocess_all.py           # yeni olanları ekle
+  python reprocess_all.py --force   # hepsini yeniden extract et
+
+Kaynak seçim kuralı (per CV):
+  - cv (N)_annotated.json varsa → onu kullan (daha zengin veri)
+  - sadece cv (N).json varsa → onu kullan
+  - her orijinal CV yalnızca bir kez işlenir (duplikat koruması)
 """
 from __future__ import annotations
 
 import json
 import logging
-import shutil
+import re
 import sys
 import time
 from pathlib import Path
@@ -23,62 +31,90 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-UPLOADS_DIR = Path("uploads")
 DATA_DIR = Path("data")
 OUTPUT_DIR = Path("output")
-
 OUTPUT_DIR.mkdir(exist_ok=True)
 
+# job_id prefix'ini soyar: "0200b191_cv (1).json" → "cv (1).json"
+_PREFIX_RE = re.compile(r"^[0-9a-f]{8}_(.+)$")
+
+
 # ---------------------------------------------------------------------------
-# Pipeline adımları (process.py'den alındı)
+# Kaynak dosya seçimi
 # ---------------------------------------------------------------------------
 
-def do_convert(upload_filename: str) -> str:
-    import fitz
-    src = UPLOADS_DIR / upload_filename
-    stem = src.stem
-    suffix = src.suffix.lower()
-
-    if suffix == ".json":
-        dest = DATA_DIR / src.name
-        shutil.copy2(src, dest)
-        return src.name
-
-    if suffix == ".pdf":
-        doc = fitz.open(str(src))
-        text = "\n".join(page.get_text() for page in doc)
-        doc.close()
-        dest_name = f"{stem}.json"
-        (DATA_DIR / dest_name).write_text(
-            json.dumps({"text": text, "annotations": []}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return dest_name
-
-    raise ValueError(f"Desteklenmeyen dosya türü: '{suffix}'")
+def _original_name(filename: str) -> str:
+    m = _PREFIX_RE.match(filename)
+    return m.group(1) if m else filename
 
 
-def do_extract(data_filename: str, extractor) -> str:
-    src = DATA_DIR / data_filename
-    stem = Path(data_filename).stem
+def collect_source_files() -> list[Path]:
+    """
+    data/ içindeki tüm JSON'ları tarar.
+    Her özgün CV için: annotated versiyonu plain'e tercih eder.
+    job_id prefix'li ve prefix'siz duplikatları eler.
+    Boş metin içerenleri atlar.
+    """
+    all_files = sorted(DATA_DIR.glob("*.json"), key=lambda p: p.name)
+
+    # Orijinal isim → (path, is_annotated) — annotated gelirse kazanır
+    candidates: dict[str, tuple[Path, bool]] = {}
+
+    for f in all_files:
+        original = _original_name(f.name)
+        # Orijinal isim bazında "plain stem" hesapla
+        # "cv (1)_annotated.json" → base_stem = "cv (1)"
+        # "cv (1).json"          → base_stem = "cv (1)"
+        stem_without_annotated = original.replace("_annotated.json", ".json")
+        is_annotated = "_annotated" in original
+
+        existing = candidates.get(stem_without_annotated)
+        if existing is None:
+            candidates[stem_without_annotated] = (f, is_annotated)
+        elif is_annotated and not existing[1]:
+            # Annotated geldi, eskisini (plain) yenisiyle değiştir
+            candidates[stem_without_annotated] = (f, is_annotated)
+
+    # Boş metin kontrolü
+    valid: list[Path] = []
+    for path, _ in candidates.values():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("text", "").strip():
+                valid.append(path)
+            else:
+                logger.warning("Boş metin, atlanıyor: %s", path.name)
+        except Exception as e:
+            logger.warning("Okunamadı, atlanıyor: %s — %s", path.name, e)
+
+    return sorted(valid, key=lambda p: p.name)
+
+
+# ---------------------------------------------------------------------------
+# Pipeline adımları
+# ---------------------------------------------------------------------------
+
+def do_extract(data_path: Path, extractor, force: bool = False) -> str:
+    stem = data_path.stem.replace("_annotated", "")
     output_path = OUTPUT_DIR / f"{stem}_graph.json"
 
-    if output_path.exists():
+    if not force and output_path.exists():
         logger.info("  [extract] Atlandı (zaten var): %s", output_path.name)
         return output_path.name
 
-    with open(src, encoding="utf-8") as f:
-        data = json.load(f)
-
+    data = json.loads(data_path.read_text(encoding="utf-8"))
     text = data.get("text", "")
-    if not text.strip():
-        raise ValueError("CV metni boş.")
+    annotations = data.get("annotations", [])
 
-    graph_data = extractor.extract(text, data.get("annotations", []))
+    graph_data = extractor.extract(text, annotations)
     output_path.write_text(
         json.dumps(graph_data.model_dump(), indent=4, ensure_ascii=False),
         encoding="utf-8",
     )
+    logger.info("  [extract] OK → %s  (%d entity, %d rel)",
+                output_path.name,
+                len(graph_data.entities),
+                len(graph_data.relationships))
     return output_path.name
 
 
@@ -98,6 +134,7 @@ def do_embed(output_filename: str, embedder) -> None:
         json.dumps(graph_data.model_dump(), indent=4, ensure_ascii=False),
         encoding="utf-8",
     )
+    logger.info("  [embed] OK")
 
 
 def do_write(output_filename: str, writer) -> None:
@@ -113,6 +150,7 @@ def do_write(output_filename: str, writer) -> None:
     graph_data = GraphData.model_validate_json(src.read_text(encoding="utf-8"))
     writer.write(graph_data, output_filename)
     sentinel.touch()
+    logger.info("  [write] OK")
 
 
 # ---------------------------------------------------------------------------
@@ -120,52 +158,54 @@ def do_write(output_filename: str, writer) -> None:
 # ---------------------------------------------------------------------------
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="CV'leri yeniden işle")
+    parser.add_argument("--force", action="store_true",
+                        help="Mevcut output dosyalarının üzerine yaz (yeniden extract)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Sadece işlenecek dosyaları listele, işlem yapma")
+    args = parser.parse_args()
+
+    source_files = collect_source_files()
+
+    if args.dry_run:
+        logger.info("--- DRY RUN: %d dosya işlenecek ---", len(source_files))
+        for f in source_files:
+            logger.info("  %s", f.name)
+        return
+
+    logger.info("İşlenecek benzersiz CV sayısı: %d", len(source_files))
+    if args.force:
+        logger.info("--force aktif: mevcut output dosyaları yeniden yazılacak")
+
     from src.groq_extractor import GroqExtractor
     from src.openai_embedder import OpenAIEmbedder
     from src.memgraph_writer import MemgraphWriter
 
-    logger.info("Extractor, Embedder, Writer başlatılıyor...")
     extractor = GroqExtractor()
     embedder = OpenAIEmbedder()
     writer = MemgraphWriter()
-    logger.info("Hazır.")
 
-    filenames = sorted(UPLOADS_DIR.iterdir(), key=lambda p: p.name)
-    filenames = [f.name for f in filenames if f.suffix.lower() in (".pdf", ".json")]
+    success = failed = 0
 
-    total = len(filenames)
-    success = 0
-    failed = 0
-
-    for i, upload_filename in enumerate(filenames, 1):
-        logger.info("[%d/%d] %s", i, total, upload_filename)
+    for i, data_path in enumerate(source_files, 1):
+        logger.info("[%d/%d] %s", i, len(source_files), data_path.name)
 
         try:
-            # convert
-            data_filename = do_convert(upload_filename)
-            logger.info("  [convert] OK → %s", data_filename)
-
-            # extract
-            output_filename = do_extract(data_filename, extractor)
-            logger.info("  [extract] OK → %s", output_filename)
-
-            # embed
+            output_filename = do_extract(data_path, extractor, force=args.force)
             do_embed(output_filename, embedder)
-            logger.info("  [embed] OK")
-
-            # write
             do_write(output_filename, writer)
-            logger.info("  [write] OK")
-
             success += 1
-
         except Exception as exc:
             logger.error("  HATA: %s — atlanıyor.", exc)
             failed += 1
             time.sleep(2)
 
     writer.close()
-    logger.info("Tamamlandı. Başarılı: %d / %d, Hatalı: %d", success, total, failed)
+    logger.info("=" * 40)
+    logger.info("Tamamlandı. Başarılı: %d / %d  |  Hatalı: %d",
+                success, len(source_files), failed)
+    logger.info("Sonraki adım: POST /reindex (Node2Vec)")
 
 
 if __name__ == "__main__":

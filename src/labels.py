@@ -31,6 +31,12 @@ REL_MEZUN = "MEZUN"
 REL_TAMAMLADI = "TAMAMLADI"
 REL_PROJEDE_YER_ALDI = "PROJEDE_YER_ALDI"
 REL_KULLANDI = "KULLANDI"
+# Aşama 1 genişletme — GraphRAG traversal için
+REL_SERTIFIKA_KANITLAR = "SERTIFIKA_KANITLAR"      # Sertifika → Yetenek
+REL_EGITIM_KAZANDIRDI = "EGITIM_KAZANDIRDI"        # Egitim → Yetenek
+REL_POZISYON_GEREKTIRIYOR = "POZISYON_GEREKTIRIYOR" # Pozisyon → Yetenek
+REL_PROJE_SIRKET = "PROJE_SIRKET"                  # Proje → Sirket
+REL_POZISYON_SIRKET = "POZISYON_SIRKET"            # Pozisyon → Sirket
 
 ALL_REL_TYPES = {
     REL_SAHIP,
@@ -40,6 +46,11 @@ ALL_REL_TYPES = {
     REL_TAMAMLADI,
     REL_PROJEDE_YER_ALDI,
     REL_KULLANDI,
+    REL_SERTIFIKA_KANITLAR,
+    REL_EGITIM_KAZANDIRDI,
+    REL_POZISYON_GEREKTIRIYOR,
+    REL_PROJE_SIRKET,
+    REL_POZISYON_SIRKET,
 }
 
 # ---------------------------------------------------------------------------

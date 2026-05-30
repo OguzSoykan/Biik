@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from langchain_core.tools import tool
+from neo4j import GraphDatabase
+
+from src.candidate_scorer import CandidateScorer
+from src.graph_retriever import GraphRetriever
+from src.query_expander import QueryExpander
+from src.vector_search import embed_query, multi_label_vector_search
+
+_DEFAULT_URI = "bolt://localhost:7687"
+
+_expander = QueryExpander()
+_scorer = CandidateScorer()
+
+
+def _get_driver():
+    uri = os.getenv("MEMGRAPH_URI", _DEFAULT_URI)
+    user = os.getenv("MEMGRAPH_USER", "")
+    password = os.getenv("MEMGRAPH_PASSWORD", "")
+    auth = (user, password) if user else None
+    return GraphDatabase.driver(uri, auth=auth)
+
+
+@tool
+def expand_query(query: str) -> dict:
+    """
+    Kullanıcı sorgusunu ilgili teknik terimler ve pozisyonlarla genişletir.
+    Sorgu çok kısa veya belirsizse önce bu tool çağrılmalıdır.
+    """
+    return _expander.expand(query)
+
+
+@tool
+def vector_search_candidates(query: str, top_k: int = 8) -> list[dict[str, Any]]:
+    """
+    Doğal dil sorgusunu embedding'e çevirir, Memgraph vector index'lerinde
+    benzer node'ları bulur ve ilgili aday ID'lerini döner.
+    """
+    vec = embed_query(query)
+    driver = _get_driver()
+    try:
+        hits = multi_label_vector_search(vec, top_k_per_label=top_k, driver=driver)
+        hit_ids = [h["id"] for h in hits]
+
+        with driver.session() as session:
+            result = session.run(
+                """
+                UNWIND $ids AS node_id
+                MATCH (n {id: node_id})
+                MATCH (aday:Aday)-[*1..2]-(n)
+                RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+                LIMIT 20
+                """,
+                ids=hit_ids,
+            )
+            candidates = [
+                {"id": r["aday_id"], "name": r["aday_name"]}
+                for r in result
+                if r["aday_id"]
+            ]
+        return {"hits": hits[:10], "candidates": candidates}
+    finally:
+        driver.close()
+
+
+@tool
+def get_candidate_profile(aday_id: str) -> dict[str, Any] | None:
+    """
+    Belirli bir adayın tam profilini Memgraph'tan çeker.
+    Beceriler, pozisyonlar, şirketler, eğitim, sertifikalar ve projeler dahil.
+    """
+    driver = _get_driver()
+    try:
+        with GraphRetriever(driver=driver) as retriever:
+            return retriever.get_candidate_context(aday_id)
+    finally:
+        driver.close()
+
+
+@tool
+def score_candidate(query: str, aday_id: str) -> dict[str, Any]:
+    """
+    Belirli bir adayı iş gereksinimlerine göre LLM ile puanlar (0-100).
+    Güçlü yönler, eksikler ve öneri döner.
+    """
+    driver = _get_driver()
+    try:
+        with GraphRetriever(driver=driver) as retriever:
+            ctx = retriever.get_candidate_context(aday_id)
+    finally:
+        driver.close()
+
+    if not ctx:
+        return {"error": f"Aday bulunamadı: {aday_id}"}
+    return _scorer.score(query, ctx)
+
+
+@tool
+def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
+    """
+    Verilen aday listesini iş gereksinimlerine göre LLM ile sıralar.
+    En uygun adaylar başta gelecek şekilde puanlı liste döner.
+    """
+    driver = _get_driver()
+    try:
+        with GraphRetriever(driver=driver) as retriever:
+            contexts = [
+                ctx for aday_id in aday_ids
+                if (ctx := retriever.get_candidate_context(aday_id))
+            ]
+    finally:
+        driver.close()
+
+    return _scorer.score_many(query, contexts)
+
+
+@tool
+def hyde_search(query: str, top_k: int = 8) -> list[dict[str, Any]]:
+    """
+    Hipotetik CV özeti üretip o metni embed ederek arama yapar (HyDE stratejisi).
+    Normal vector search'ten farklı sonuçlar verebilir — fallback olarak kullan.
+    """
+    hypothetical_cv = _expander.hyde(query)
+    vec = embed_query(hypothetical_cv)
+    driver = _get_driver()
+    try:
+        hits = multi_label_vector_search(vec, top_k_per_label=top_k, driver=driver)
+        hit_ids = [h["id"] for h in hits]
+
+        with driver.session() as session:
+            result = session.run(
+                """
+                UNWIND $ids AS node_id
+                MATCH (n {id: node_id})
+                MATCH (aday:Aday)-[*1..2]-(n)
+                RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+                LIMIT 20
+                """,
+                ids=hit_ids,
+            )
+            candidates = [
+                {"id": r["aday_id"], "name": r["aday_name"]}
+                for r in result
+                if r["aday_id"]
+            ]
+        return {"hypothetical_cv": hypothetical_cv[:200] + "...", "candidates": candidates}
+    finally:
+        driver.close()
+
+
+ALL_TOOLS = [
+    expand_query,
+    vector_search_candidates,
+    get_candidate_profile,
+    score_candidate,
+    rank_candidates,
+    hyde_search,
+]

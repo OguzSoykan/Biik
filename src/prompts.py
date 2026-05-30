@@ -9,13 +9,23 @@ ID format: {tip_prefix}_{isim} — küçük harf, boşluk yerine alt çizgi
 Prefixler: aday_, skill_, sirket_, pozisyon_, egitim_, sertifika_, proje_
 
 ## İLİŞKİ YÖNLERİ (source → target)
-SAHIP: Aday → Yetenek
-POZISYONUNDA: Aday → Pozisyon
+Toplamda 12 ilişki tipi vardır. Hepsi aşağıdadır:
+
+### Aday merkezli (7 tip)
+SAHIP: Aday → Yetenek (properties: seviye [novice/intermediate/expert], sure_yil)
+POZISYONUNDA: Aday → Pozisyon (properties: baslangic, bitis)
 CALISTI: Aday → Sirket (properties: rol, baslangic, bitis)
 MEZUN: Aday → Egitim (properties: derece, mezuniyet_yili)
 TAMAMLADI: Aday → Sertifika (properties: yil)
-PROJEDE_YER_ALDI: Aday → Proje
+PROJEDE_YER_ALDI: Aday → Proje (properties: rol)
 KULLANDI: Proje → Yetenek
+
+### Bağlam ilişkileri (5 tip) — CV'den çıkarılabiliyorsa ekle
+SERTIFIKA_KANITLAR: Sertifika → Yetenek  (bu sertifika hangi skill'i kanıtlıyor, ör: "AWS Certified" → "cloud computing")
+EGITIM_KAZANDIRDI: Egitim → Yetenek     (bu eğitim hangi teknik skill'leri kapsadı, ör: CS bölümü → Python, algorithms)
+POZISYON_GEREKTIRIYOR: Pozisyon → Yetenek (bu pozisyon hangi skill'leri gerektirdi, ör: Backend Engineer → Python, REST API)
+PROJE_SIRKET: Proje → Sirket            (proje hangi şirkette yapıldı, ör: "X projesi Google'da")
+POZISYON_SIRKET: Pozisyon → Sirket      (bu pozisyon hangi şirkette tutuldu, ör: "Senior Engineer at Google")
 
 ## NODE PROPERTIES ZORUNLULUKLARI
 Her node tipi için properties kesinlikle dolu olmalı. Boş {} kesinlikle kabul edilmez.
@@ -35,6 +45,9 @@ ID'den isim türetilebilir: "sirket_google" → name: "Google", "pozisyon_softwa
 - Yetenek: yalnızca teknik/mesleki beceriler. Bölüm başlıkları, kişisel bilgiler, jenerik kelimeler yetenek değildir.
 - Proje.aciklama: yalnızca projenin ne yaptığı. Tarih, rol, şirket adı ekleme.
 - Aynı varlık birden fazla ilişkide geçiyorsa aynı ID kullan.
+- Bağlam ilişkileri (SERTIFIKA_KANITLAR, EGITIM_KAZANDIRDI, POZISYON_GEREKTIRIYOR, PROJE_SIRKET, POZISYON_SIRKET) yalnızca CV'de açıkça ima ediliyorsa ekle. Tahmin etme.
+- POZISYON_GEREKTIRIYOR: o pozisyondaki iş tanımı veya kullanılan teknolojiler açıkça belirtilmişse ekle.
+- SERTIFIKA_KANITLAR: sertifika adından hangi skill'in kanıtlandığı açıkça anlaşılıyorsa ekle (ör: "AWS Certified" → "aws", "cloud computing").
 
 ## ÇIKTI FORMATI
 {"entities":[{"id":"...","label":"...","properties":{}}],"relationships":[{"source":"...","target":"...","type":"...","properties":{}}]}

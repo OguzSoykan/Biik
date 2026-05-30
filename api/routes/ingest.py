@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 UPLOADS_DIR = Path("uploads")
-ALLOWED_EXTENSIONS = {".pdf", ".json"}
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".json"}
 
 router = APIRouter()
 
