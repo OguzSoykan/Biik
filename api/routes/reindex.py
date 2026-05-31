@@ -36,11 +36,33 @@ async def reindex(
     try:
         from api.routes.write import get_writer
         writer = get_writer()
-        runner = Node2VecRunner(
-            session_factory=writer._driver.session,
-            config=config,
-        )
+        driver = writer._driver
+
+        # 1. Text embedding'leri geçici property'ye yedekle
+        with driver.session() as session:
+            session.run(
+                "MATCH (n) WHERE n.embedding IS NOT NULL "
+                "AND size(n.embedding) = 3072 "
+                "SET n._text_emb = n.embedding"
+            )
+
+        # 2. Node2Vec çalıştır — `embedding` property'sine yazar (64-dim)
+        runner = Node2VecRunner(session_factory=driver.session, config=config)
         result = runner.run()
+
+        # 3. node2vec çıktısını n2v_embedding'e taşı, text embedding'leri geri yükle
+        with driver.session() as session:
+            session.run(
+                "MATCH (n) WHERE n.embedding IS NOT NULL "
+                "SET n.n2v_embedding = n.embedding "
+                "REMOVE n.embedding"
+            )
+            session.run(
+                "MATCH (n) WHERE n._text_emb IS NOT NULL "
+                "SET n.embedding = n._text_emb "
+                "REMOVE n._text_emb"
+            )
+
         verification = runner.verify()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

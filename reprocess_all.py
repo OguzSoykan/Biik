@@ -94,6 +94,18 @@ def collect_source_files() -> list[Path]:
 # Pipeline adımları
 # ---------------------------------------------------------------------------
 
+def _parse_wait(error_str: str) -> float:
+    """Groq hata mesajından bekleme süresini saniye olarak çeker."""
+    import re as _re
+    m = _re.search(r"try again in\s+(\d+)m([\d.]+)s", error_str)
+    if m:
+        return float(m.group(1)) * 60 + float(m.group(2)) + 10
+    m = _re.search(r"try again in\s+([\d.]+)s", error_str)
+    if m:
+        return float(m.group(1)) + 5
+    return 120.0
+
+
 def do_extract(data_path: Path, extractor, force: bool = False) -> str:
     stem = data_path.stem.replace("_annotated", "")
     output_path = OUTPUT_DIR / f"{stem}_graph.json"
@@ -106,7 +118,29 @@ def do_extract(data_path: Path, extractor, force: bool = False) -> str:
     text = data.get("text", "")
     annotations = data.get("annotations", [])
 
-    graph_data = extractor.extract(text, annotations)
+    # TPD (günlük token limiti) gelirse doğru süre bekle, bir kez daha dene
+    for attempt in range(2):
+        try:
+            graph_data = extractor.extract(text, annotations)
+            break
+        except Exception as exc:
+            exc_str = str(exc)
+            if "429" in exc_str and attempt == 0:
+                wait = _parse_wait(exc_str)
+                logger.warning("  [extract] Rate limit — %.0fs bekleniyor (~%.1f dk)…",
+                               wait, wait / 60)
+                remaining = wait
+                while remaining > 0:
+                    chunk = min(30, remaining)
+                    time.sleep(chunk)
+                    remaining -= chunk
+                    if remaining > 0:
+                        logger.info("    … %.0fs kaldı", remaining)
+            else:
+                raise
+    else:
+        raise RuntimeError("Extract 2 denemede başarısız")
+
     output_path.write_text(
         json.dumps(graph_data.model_dump(), indent=4, ensure_ascii=False),
         encoding="utf-8",
@@ -178,7 +212,7 @@ def main():
     if args.force:
         logger.info("--force aktif: mevcut output dosyaları yeniden yazılacak")
 
-    from src.groq_extractor import GroqExtractor
+    from src.openai_extractor import OpenAIExtractor as GroqExtractor
     from src.openai_embedder import OpenAIEmbedder
     from src.memgraph_writer import MemgraphWriter
 

@@ -11,19 +11,22 @@ router = APIRouter()
 
 
 class RecommendRequest(BaseModel):
-    query: str = Field(..., min_length=1, max_length=1000,
-                       description="Aday arama sorgusu — doğal dil, Türkçe veya İngilizce.")
+    query: str = Field(..., min_length=1, max_length=1000)
 
 
 @router.post("/recommend")
 async def recommend(body: RecommendRequest):
     """
-    LangGraph agent'ı çalıştırır:
-    query expansion → vector search → GraphRAG traversal → LLM scoring → öneri.
+    LangGraph agent → yapılandırılmış öneri döner.
+    Response: {query, answer, candidates: [{id, name, score, ozet, guclu_yonler, eksikler, oneri}]}
     """
     try:
-        answer = await asyncio.to_thread(run_agent, body.query)
+        result = await asyncio.to_thread(run_agent, body.query)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Agent hatası: {e}")
 
-    return {"query": body.query, "answer": answer}
+    return {
+        "query": body.query,
+        "answer": result["answer"],
+        "candidates": result["candidates"],
+    }

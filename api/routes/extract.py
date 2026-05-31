@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from src.groq_extractor import GroqExtractor
+from src.openai_extractor import OpenAIExtractor as GroqExtractor
 from src.schema import GraphData
 
 DATA_DIR = Path("data")
@@ -74,8 +74,13 @@ async def run_extract(filename: str) -> dict:
     except Exception as exc:
         exc_str = str(exc)
         if "429" in exc_str:
-            match = re.search(r"try again in\s+([\d.]+)s", exc_str)
-            retry_after = float(match.group(1)) + 5 if match else 60.0
+            # "15m51.264s" formatı (günlük token limiti)
+            match = re.search(r"try again in\s+(\d+)m([\d.]+)s", exc_str)
+            if match:
+                retry_after = float(match.group(1)) * 60 + float(match.group(2)) + 5
+            else:
+                match = re.search(r"try again in\s+([\d.]+)s", exc_str)
+                retry_after = float(match.group(1)) + 5 if match else 60.0
             raise RateLimitError(retry_after=retry_after) from exc
         raise
 
