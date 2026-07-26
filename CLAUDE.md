@@ -4,8 +4,8 @@
 
 BiIK, Türkçe HR ekipleri için CV'lerden knowledge graph üreten ve GraphRAG tabanlı aday öneri sistemi kuran bir Python pipeline'ıdır.
 
-**Teknoloji yığını:** Python 3.10+ · Pydantic v2 · Groq API · OpenAI API · Memgraph · LangGraph
-**Geliştirme ortamı:** Windows, VS Code + Claude Code
+**Teknoloji yığını:** Python 3.10+ · Pydantic v2 · OpenAI API · Memgraph · LangGraph
+**Geliştirme ortamı:** VS Code + Claude Code
 
 ---
 
@@ -21,21 +21,31 @@ BiIK/
 │   ├── schema.py             # Pydantic modelleri (Entity, Relationship, GraphData)
 │   ├── labels.py             # Node label ve relation tip sabitleri — TEK KAYNAK
 │   ├── prompts.py            # Türkçe sistem promptu
-│   ├── groq_extractor.py     # LLM extraction — Groq llama-3.3-70b-versatile
+│   ├── groq_extractor.py     # LLM extraction — OpenAI gpt-4o-mini (sınıf adı tarihsel)
 │   ├── openai_embedder.py    # Embedding — OpenAI text-embedding-3-large
 │   ├── memgraph_writer.py    # Graph DB yazıcı — batch Cypher + index yönetimi
 │   ├── node2vec_config.py    # Node2Vec parametreleri — Node2VecConfig dataclass
-│   └── node2vec_runner.py    # Node2Vec çalıştırıcı — Node2VecRunner sınıfı
+│   ├── node2vec_runner.py    # Node2Vec çalıştırıcı — Node2VecRunner sınıfı
+│   ├── vector_search.py      # Memgraph vector index araması (tek/çok label)
+│   ├── graph_retriever.py    # Aday merkezli 2-hop subgraph çekici
+│   ├── query_expander.py     # Query expansion + HyDE + decompose
+│   ├── candidate_scorer.py   # LLM tabanlı aday puanlama
+│   └── agent/
+│       ├── graph.py          # LangGraph agent (agent → tools döngüsü)
+│       └── tools.py          # Agent tool'ları (expand, vector_search, score, hyde...)
 ├── api/
 │   ├── main.py               # FastAPI app, CORS, router kayıtları
 │   └── routes/
-│       ├── ingest.py         # POST /ingest
+│       ├── ingest.py         # POST /ingest, POST /ingest/batch
 │       ├── convert.py        # POST /convert
 │       ├── extract.py        # POST /extract (singleton GroqExtractor)
 │       ├── embed.py          # POST /embed (singleton OpenAIEmbedder)
 │       ├── write.py          # POST /write (singleton MemgraphWriter + sentinel)
 │       ├── candidates.py     # GET /candidates
-│       └── reindex.py        # POST /reindex — Node2Vec tetikleyici
+│       ├── reindex.py        # POST /reindex — Node2Vec tetikleyici
+│       ├── search.py         # GET /search — vector search
+│       ├── recommend.py      # POST /recommend — LangGraph agent
+│       └── process.py        # POST /bulk-process — SSE'li uçtan uca pipeline
 ├── requirements.txt
 ├── .env                      # API key'ler (git'e gitmesin)
 ├── .gitignore
@@ -139,8 +149,7 @@ Bu pattern `extract.py`, `embed.py`, `write.py` içinde uygulanmıştır.
 ### Environment Variables
 
 ```bash
-GROQ_API_KEY=...        # Extraction için (llama-3.3-70b-versatile)
-OPENAI_API_KEY=...      # Embedding için (text-embedding-3-large)
+OPENAI_API_KEY=...      # Extraction (gpt-4o-mini) + Embedding (text-embedding-3-large)
 MEMGRAPH_URI=...        # Opsiyonel, default: bolt://localhost:7687
 MEMGRAPH_USER=...       # Opsiyonel
 MEMGRAPH_PASSWORD=...   # Opsiyonel
@@ -170,11 +179,11 @@ from src.base import BaseExtractor
 | Aşama | Ne | Durum |
 |-------|----|-------|
 | 1 | Kural tabanlı extraction | ✅ Tamamlandı (arşivde) |
-| 2 | LLM extraction (Groq llama-3.3-70b-versatile) | ✅ Tamamlandı |
+| 2 | LLM extraction (OpenAI gpt-4o-mini) | ✅ Tamamlandı |
 | 3 | Embedding (OpenAI text-embedding-3-large) | ✅ Tamamlandı |
 | 4 | Memgraph'a yazma + Node2Vec | ✅ Tamamlandı |
-| 5 | RAG Pipeline | ⏳ Bekliyor |
-| 6 | LangGraph Agent | ⏳ Bekliyor |
+| 5 | RAG Pipeline (vector search + GraphRetriever + scorer) | ✅ Tamamlandı |
+| 6 | LangGraph Agent (/recommend) | ✅ Tamamlandı (hafıza yok — single-shot) |
 
 ---
 
@@ -251,10 +260,14 @@ Her CV için iki transaction: biri tüm node'lar, biri tüm relation'lar.
 ```
 .gitignore içermeli:
   .env
+  data/
   output/
+  uploads/
+  logs/
   __pycache__/
   *.pyc
   .venv/
+  *.code-workspace
 ```
 
 Commit mesajı formatı:
