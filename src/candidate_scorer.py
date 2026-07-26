@@ -6,81 +6,86 @@ from typing import Any
 
 from openai import OpenAI
 
+from src.query_expander import QueryExpander
+from src.scoring.deterministic import (
+    Requirements,
+    requirements_from_expansion,
+    score_candidate,
+)
+
 _MODEL = "gpt-4o-mini"
-_SCORE_PROMPT = """\
-Sen bir kıdemli İK uzmanısın. Aşağıdaki iş gereksinimini ve aday profilini incele.
 
-Adayı şu kriterlere göre değerlendir:
-1. Teknik beceri uyumu (gerekli skill'ler var mı, ne kadar deneyimli?)
-2. Pozisyon ve sektör deneyimi (benzer rolde çalışmış mı?)
-3. Proje deneyimi (gereksinimle örtüşen projeler var mı?)
-4. Eğitim ve sertifikalar (ek değer katıyor mu?)
+_NARRATIVE_PROMPT = """\
+Sen bir kıdemli İK uzmanısın. Aşağıda bir iş gereksinimi, bir aday profili ve
+adayın DETERMİNİSTİK skor dökümü (graph kanıtlarına dayalı) var.
 
-KRİTİK KURAL:
-- Eğer iş gereksinimi minimum deneyim süresi içeriyorsa (örn. "2 yıl", "5 yıl") ve adayın CV'sinde bu süre açıkça geçmiyorsa,
-  eksikler listesine "Minimum X yıl deneyim kriteri CV'de doğrulanamadı" yaz.
-- Her aday için mutlaka bir puan ver. Kriterleri karşılamayan adaylar daha düşük puan alır ama yine de değerlendirilir.
-- "ozet" alanında adayın gerçek durumunu kısaca belirt (kriter eksikliği varsa bunu 1 cümleyle say).
+Puanı SEN VERMEYECEKSİN — puan zaten hesaplandı. Senin görevin sadece anlatı:
+- "ozet": adayın durumu ve en güçlü yönleri, 1-2 cümle. Skor dökümündeki
+  kanıtlara dayan; kriter eksikliği varsa 1 cümleyle belirt.
+- "guclu_yonler": kanıtlarla desteklenen maddeler
+- "eksikler": skor dökümünde zayıf/eksik görünen maddeler. "unverified"
+  listesindeki notları buraya aynen taşı.
+- "oneri": "evet" / "hayır" / "belki"
 
-Yanıtını SADECE aşağıdaki JSON formatında ver, başka hiçbir şey yazma:
-{
-  "score": <0-100 arası tamsayı>,
-  "ozet": "<adayın durumu ve en güçlü yönleri — 1-2 cümle>",
-  "guclu_yonler": ["<madde 1>", "<madde 2>", ...],
-  "eksikler": ["<eksik 1>", "<eksik 2>"],
-  "oneri": "<evet/hayır/belki>"
-}
+Yanıtını SADECE şu JSON formatında ver:
+{"ozet": "...", "guclu_yonler": ["..."], "eksikler": ["..."], "oneri": "..."}
 """
 
 
 class CandidateScorer:
     """
-    GraphRetriever'dan gelen aday bağlamını Groq LLM ile puanlar.
+    Hibrit skorlayıcı:
+    - Skor (0-100): src/scoring/deterministic.py — tekrarlanabilir, graph kanıtlı
+    - Anlatı (ozet/guclu_yonler/eksikler/oneri): LLM — skor'a dokunamaz
+    LLM hatasında skor yine döner, anlatı alanları boş kalır.
     """
 
-    def __init__(self, model: str = _MODEL):
+    def __init__(self, model: str = _MODEL, expander: QueryExpander | None = None):
         self.model = model
         self.client = OpenAI(
             api_key=os.getenv("OPENAI_API_KEY"),
         )
+        self._expander = expander
+
+    def _get_expander(self) -> QueryExpander:
+        if self._expander is None:
+            self._expander = QueryExpander()
+        return self._expander
+
+    def _requirements(self, query: str) -> Requirements:
+        try:
+            expansion = self._get_expander().expand(query)
+        except Exception:
+            expansion = {}
+        return requirements_from_expansion(query, expansion)
+
+    # ------------------------------------------------------------------
+    # Skorlama
+    # ------------------------------------------------------------------
 
     def score(
         self,
         query: str,
         candidate_context: dict[str, Any],
+        requirements: Requirements | None = None,
     ) -> dict[str, Any]:
         """
-        Tek bir adayı query'e göre puanlar.
-        Döner: {id, name, score, ozet, guclu_yonler, eksikler, oneri}
+        Tek bir adayı puanlar.
+        Döner: {id, name, score, breakdown, evidence, unverified,
+                ozet, guclu_yonler, eksikler, oneri}
         """
-        profile_text = self._format_profile(candidate_context)
-        user_message = f"İş gereksinimi:\n{query}\n\nAday profili:\n{profile_text}"
-
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": _SCORE_PROMPT},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=0,
-                response_format={"type": "json_object"},
-            )
-            raw = response.choices[0].message.content
-            result = json.loads(raw)
-        except Exception as e:
-            result = {
-                "score": 0,
-                "ozet": f"Değerlendirme hatası: {e}",
-                "guclu_yonler": [],
-                "eksikler": [],
-                "oneri": "belki",
-            }
+        req = requirements or self._requirements(query)
+        det = score_candidate(req, candidate_context)
+        narrative = self._narrative(query, candidate_context, det)
 
         return {
             "id": candidate_context.get("id"),
             "name": candidate_context.get("name"),
-            **result,
+            "score": det["score"],
+            "breakdown": det["breakdown"],
+            "evidence": det["evidence"],
+            "unverified": det["unverified"],
+            **narrative,
         }
 
     def score_many(
@@ -90,13 +95,54 @@ class CandidateScorer:
     ) -> list[dict[str, Any]]:
         """
         Birden fazla adayı puanlar, score'a göre azalan sırada döner.
+        Gereksinim çıkarımı (LLM'li expansion) sorgu başına 1 kez yapılır.
         """
-        results = []
-        for ctx in candidate_contexts:
-            scored = self.score(query, ctx)
-            results.append(scored)
+        req = self._requirements(query)
+        results = [self.score(query, ctx, requirements=req) for ctx in candidate_contexts]
         results.sort(key=lambda x: x.get("score", 0), reverse=True)
         return results
+
+    # ------------------------------------------------------------------
+    # LLM anlatısı — skora dokunamaz
+    # ------------------------------------------------------------------
+
+    def _narrative(
+        self, query: str, ctx: dict[str, Any], det: dict[str, Any]
+    ) -> dict[str, Any]:
+        profile_text = self._format_profile(ctx)
+        det_text = json.dumps(
+            {k: det[k] for k in ("score", "breakdown", "evidence", "unverified")},
+            ensure_ascii=False,
+        )
+        user_message = (
+            f"İş gereksinimi:\n{query}\n\n"
+            f"Aday profili:\n{profile_text}\n\n"
+            f"Deterministik skor dökümü:\n{det_text}"
+        )
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": _NARRATIVE_PROMPT},
+                    {"role": "user", "content": user_message},
+                ],
+                temperature=0,
+                response_format={"type": "json_object"},
+            )
+            raw = json.loads(response.choices[0].message.content)
+            return {
+                "ozet": str(raw.get("ozet", "")),
+                "guclu_yonler": list(raw.get("guclu_yonler", [])),
+                "eksikler": list(raw.get("eksikler", [])),
+                "oneri": str(raw.get("oneri", "belki")),
+            }
+        except Exception as e:
+            return {
+                "ozet": f"(Anlatı üretilemedi: {e})",
+                "guclu_yonler": [],
+                "eksikler": list(det.get("unverified", [])),
+                "oneri": "belki",
+            }
 
     # ------------------------------------------------------------------
     # Bağlam formatlama — LLM'e okunabilir metin
