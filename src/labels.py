@@ -134,6 +134,13 @@ REL_PROPS: dict[str, tuple[str, ...]] = {
 SEVIYE_VALUES = {"novice", "intermediate", "expert"}
 
 # ---------------------------------------------------------------------------
+# Sistem seviyesi node/ilişkiler — CV extraction ŞEMASINA DAHİL DEĞİLDİR
+# (ALL_NODE_LABELS/ALL_REL_TYPES dışında tutulur; LLM bunları üretemez)
+# ---------------------------------------------------------------------------
+NODE_GERIBILDIRIM = "GeriBildirim"   # HR kullanıcısının 👍/👎 geri bildirimi
+REL_HAKKINDA = "HAKKINDA"            # GeriBildirim → Aday
+
+# ---------------------------------------------------------------------------
 # Embedding label'ları — openai_embedder ve memgraph_writer ortak kaynağı
 # ---------------------------------------------------------------------------
 EMBEDDABLE_LABELS = {

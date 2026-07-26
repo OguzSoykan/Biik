@@ -125,7 +125,8 @@ def score_candidate(query: str, aday_id: str) -> dict[str, Any]:
 @tool
 def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
     """
-    Verilen aday listesini iş gereksinimlerine göre LLM ile sıralar.
+    Verilen aday listesini deterministik skor + LLM anlatısıyla sıralar.
+    Benzer sorgulardaki geçmiş 👍/👎 feedback'leri skoru en fazla ±5 puan oynatır.
     En uygun adaylar başta gelecek şekilde puanlı liste döner.
     """
     driver = _get_driver()
@@ -135,10 +136,27 @@ def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
                 ctx for aday_id in aday_ids
                 if (ctx := retriever.get_candidate_context(aday_id))
             ]
+        results = _get_scorer().score_many(query, contexts)
+
+        # Feedback re-ranking beslemesi — hata durumunda sessizce atlanır
+        try:
+            from api.routes.feedback import fetch_feedbacks
+            from src.scoring.feedback import apply_adjustment, feedback_adjustment
+
+            feedbacks = fetch_feedbacks(driver, [r["id"] for r in results if r.get("id")])
+            if feedbacks:
+                query_vec = embed_query(query)
+                for r in results:
+                    fbs = feedbacks.get(r.get("id"), [])
+                    if fbs:
+                        apply_adjustment(r, feedback_adjustment(query_vec, fbs))
+                results.sort(key=lambda x: x.get("score", 0), reverse=True)
+        except Exception as e:
+            print(f"  [WARN] feedback re-ranking atlandı: {e}")
+
+        return results
     finally:
         driver.close()
-
-    return _get_scorer().score_many(query, contexts)
 
 
 @tool
