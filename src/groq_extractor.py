@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -7,6 +8,7 @@ import time
 from openai import OpenAI
 
 from src.base import BaseExtractor
+from src.graph_validator import validate_and_normalize
 from src.prompts import EXTRACTION_PROMPT
 from src.schema import GraphData
 
@@ -62,18 +64,13 @@ class GroqExtractor(BaseExtractor):
         self._request_count = 0
         print(f"[SİSTEM] OpenAI Extraction Modu Aktif ({self.model})...")
 
-    def extract(self, text: str, annotations: list = None) -> GraphData:
+    def _call_llm(self, messages: list[dict]) -> dict:
+        """LLM'i çağırır, tool-call argümanlarını dict olarak döner. 429/hata retry'ı burada."""
         if self._request_count > 0:
             time.sleep(_INTER_REQUEST_DELAY)
         self._request_count += 1
 
-        messages = [
-            {"role": "system", "content": EXTRACTION_PROMPT},
-            {"role": "user", "content": f"CV metni:\n\n{text}"},
-        ]
-
         last_error: Exception | None = None
-
         for attempt in range(1, _MAX_RETRIES + 1):
             try:
                 response = self.client.chat.completions.create(
@@ -84,7 +81,7 @@ class GroqExtractor(BaseExtractor):
                     temperature=0,
                 )
                 arguments = response.choices[0].message.tool_calls[0].function.arguments
-                return GraphData.model_validate_json(arguments)
+                return json.loads(arguments)
 
             except Exception as exc:
                 last_error = exc
@@ -99,4 +96,43 @@ class GroqExtractor(BaseExtractor):
 
         raise RuntimeError(
             f"GroqExtractor {_MAX_RETRIES} denemede başarısız: {last_error}"
+        )
+
+    def extract(self, text: str, annotations: list = None) -> GraphData:
+        """
+        CV metninden graph çıkarır, validasyon + normalize uygular.
+        Düzeltilemeyen şema hatalarında hata listesini LLM'e geri verip
+        1 kez yeniden çıkarım dener; yine başarısızsa RuntimeError.
+        """
+        messages = [
+            {"role": "system", "content": EXTRACTION_PROMPT},
+            {"role": "user", "content": f"CV metni:\n\n{text}"},
+        ]
+
+        last_report = None
+        for extraction_attempt in (1, 2):
+            raw = self._call_llm(messages)
+            graph, report = validate_and_normalize(raw)
+            last_report = report
+
+            if report.warnings:
+                print(f"  [VALIDATE] {len(report.warnings)} uyarı (otomatik düzeltildi)")
+            if report.ok:
+                return graph
+
+            if extraction_attempt == 1:
+                error_list = "\n- ".join(report.errors)
+                print(f"  [VALIDATE] {len(report.errors)} şema hatası — düzeltme denemesi yapılıyor")
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Önceki çıkarım şu şema hatalarını içeriyordu:\n"
+                        f"- {error_list}\n\n"
+                        "Aynı CV metni için bu hataları düzelterek graph'ı YENİDEN, "
+                        "eksiksiz olarak çıkar."
+                    ),
+                })
+
+        raise RuntimeError(
+            f"GroqExtractor şema validasyonunu geçemedi: {last_report.errors}"
         )

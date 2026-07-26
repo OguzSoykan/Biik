@@ -54,6 +54,59 @@ ALL_REL_TYPES = {
 }
 
 # ---------------------------------------------------------------------------
+# ID prefix kuralları — label ↔ prefix eşleşmesi (CLAUDE.md "ID Formatı")
+# ---------------------------------------------------------------------------
+LABEL_ID_PREFIX: dict[str, str] = {
+    NODE_ADAY: "aday",
+    NODE_YETENEK: "skill",
+    NODE_SIRKET: "sirket",
+    NODE_POZISYON: "pozisyon",
+    NODE_EGITIM: "egitim",
+    NODE_SERTIFIKA: "sertifika",
+    NODE_PROJE: "proje",
+}
+
+# LLM'in sık ürettiği yanlış prefix'ler → doğru prefix
+PREFIX_ALIASES: dict[str, str] = {
+    "yetenek": "skill",
+}
+
+# ---------------------------------------------------------------------------
+# İlişki uç-nokta kuralları — type → (source_label, target_label)
+# CLAUDE.md "Relation Tipleri ve Yönleri" tablosunun kod karşılığı
+# ---------------------------------------------------------------------------
+REL_ENDPOINTS: dict[str, tuple[str, str]] = {
+    REL_SAHIP: (NODE_ADAY, NODE_YETENEK),
+    REL_CALISTI: (NODE_ADAY, NODE_SIRKET),
+    REL_POZISYONUNDA: (NODE_ADAY, NODE_POZISYON),
+    REL_MEZUN: (NODE_ADAY, NODE_EGITIM),
+    REL_TAMAMLADI: (NODE_ADAY, NODE_SERTIFIKA),
+    REL_PROJEDE_YER_ALDI: (NODE_ADAY, NODE_PROJE),
+    REL_KULLANDI: (NODE_PROJE, NODE_YETENEK),
+    REL_SERTIFIKA_KANITLAR: (NODE_SERTIFIKA, NODE_YETENEK),
+    REL_EGITIM_KAZANDIRDI: (NODE_EGITIM, NODE_YETENEK),
+    REL_POZISYON_GEREKTIRIYOR: (NODE_POZISYON, NODE_YETENEK),
+    REL_PROJE_SIRKET: (NODE_PROJE, NODE_SIRKET),
+    REL_POZISYON_SIRKET: (NODE_POZISYON, NODE_SIRKET),
+}
+
+# ---------------------------------------------------------------------------
+# Label bazlı zorunlu property'ler (CLAUDE.md "Node Tipleri" tablosu)
+# ---------------------------------------------------------------------------
+REQUIRED_PROPS: dict[str, tuple[str, ...]] = {
+    NODE_ADAY: ("name",),
+    NODE_YETENEK: ("name",),
+    NODE_SIRKET: ("name",),
+    NODE_POZISYON: ("name",),
+    NODE_EGITIM: ("derece",),
+    NODE_SERTIFIKA: ("name",),
+    NODE_PROJE: ("name",),
+}
+
+# SAHIP.seviye için izin verilen değerler
+SEVIYE_VALUES = {"novice", "intermediate", "expert"}
+
+# ---------------------------------------------------------------------------
 # Embedding label'ları — openai_embedder ve memgraph_writer ortak kaynağı
 # ---------------------------------------------------------------------------
 EMBEDDABLE_LABELS = {
@@ -61,6 +114,7 @@ EMBEDDABLE_LABELS = {
     NODE_SIRKET,
     NODE_POZISYON,
     NODE_EGITIM,
+    NODE_SERTIFIKA,
     NODE_PROJE,
 }
 
