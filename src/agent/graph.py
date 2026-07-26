@@ -1,20 +1,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
+import uuid
+from operator import add
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from openai import OpenAI
 
 from src.agent.tools import ALL_TOOLS
 
+logger = logging.getLogger(__name__)
+
 _MODEL = "gpt-4o-mini"
+_MAX_ITERATIONS = 8
 
 _SYSTEM_PROMPT = """\
 Sen BiIK adlı bir HR arama asistanısın. Kullanıcı sana aday arama sorguları yapar.
+Konuşma hafızan vardır — kullanıcı önceki sorulara atıfta bulunabilir
+("bunlardan Ankara'da olanlar?" gibi); bağlamı önceki mesajlardan takip et.
 
 Görevin:
 1. Sorguyu expand_query ile genişlet.
@@ -26,11 +36,14 @@ Görevin:
    - Gerekirse ikisini birlikte kullanıp sonuçları birleştir.
 3. Bulunan aday sayısı 5'ten azsa hyde_search ile de ara ve sonuçları birleştir.
 4. rank_candidates ile adayları sırala ve puanla.
-5. Her zaman en iyi 5 adayı döndür — puan düşük olsa bile.
+5. En iyi 5 adayı döndür.
 
-KRİTİK KURAL: "Aday bulunamadı" veya "uygun aday yok" ASLA deme.
-Veritabanında her zaman aday vardır. Sorgu kriterlerine tam uymasa bile
-en yakın 5 adayı listele, düşük puanı gerekçeyle açıkla.
+Dürüstlük kuralları:
+- Arama sonuç döndürdüyse, kriterlere tam uymasa bile en yakın 5 adayı listele
+  ve düşük puanı gerekçesiyle açıkla.
+- Araçlar hata veriyorsa (örn. veritabanı bağlantısı yok) veya veritabanı
+  gerçekten boşsa bunu AÇIKÇA söyle — aday uydurma, olmayan sonucu varmış
+  gibi gösterme.
 
 Kullanıcıya Türkçe yanıt ver.
 
@@ -40,6 +53,16 @@ Yanıt formatın:
 - Varsa eksik kriter notu (örn: "2 yıl deneyim verisi CV'de geçmiyor")
 """
 
+_FINAL_PROMPT = """\
+Konuşmadaki arama ve puanlama sonuçlarına dayanarak SON cevabı üret.
+SADECE şu JSON formatında yanıt ver:
+{"answer": "<kullanıcıya Türkçe, formatlı nihai cevap>",
+ "candidate_ids": ["<aday_id>", ...]}
+
+candidate_ids: cevapta önerdiğin adayların ID'leri, en iyiden kötüye sıralı, en fazla 5.
+Hiç aday bulunamadıysa candidate_ids boş liste olur ve answer bunu dürüstçe açıklar.
+"""
+
 
 # ------------------------------------------------------------------
 # State tanımı
@@ -47,8 +70,10 @@ Yanıt formatın:
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
-    query: str
-    final_answer: str | None
+    iterations: int
+    scored_candidates: Annotated[list[dict], add]
+    tool_trace: Annotated[list[dict], add]
+    final: dict | None
 
 
 # ------------------------------------------------------------------
@@ -75,20 +100,14 @@ def _get_client() -> OpenAI:
     )
 
 
-# ------------------------------------------------------------------
-# Node'lar
-# ------------------------------------------------------------------
-
-def agent_node(state: AgentState) -> dict:
-    """LLM'i çağır — tool kullanıp kullanmayacağına karar verir."""
-    client = _get_client()
-    messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-    for m in state["messages"]:
+def _to_openai_messages(messages: list[BaseMessage]) -> list[dict]:
+    out: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    for m in messages:
         if isinstance(m, HumanMessage):
-            messages.append({"role": "user", "content": m.content})
+            out.append({"role": "user", "content": m.content})
         elif isinstance(m, AIMessage):
             msg: dict[str, Any] = {"role": "assistant", "content": m.content or ""}
-            if hasattr(m, "tool_calls") and m.tool_calls:
+            if m.tool_calls:
                 msg["tool_calls"] = [
                     {
                         "id": tc["id"],
@@ -97,17 +116,26 @@ def agent_node(state: AgentState) -> dict:
                     }
                     for tc in m.tool_calls
                 ]
-            messages.append(msg)
+            out.append(msg)
         elif isinstance(m, ToolMessage):
-            messages.append({
+            out.append({
                 "role": "tool",
                 "tool_call_id": m.tool_call_id,
                 "content": m.content,
             })
+    return out
 
+
+# ------------------------------------------------------------------
+# Node'lar
+# ------------------------------------------------------------------
+
+def agent_node(state: AgentState) -> dict:
+    """LLM'i çağır — tool kullanıp kullanmayacağına karar verir."""
+    client = _get_client()
     response = client.chat.completions.create(
         model=_MODEL,
-        messages=messages,
+        messages=_to_openai_messages(state["messages"]),
         tools=_TOOL_SCHEMAS,
         tool_choice="auto",
         temperature=0,
@@ -124,59 +152,118 @@ def agent_node(state: AgentState) -> dict:
             })
 
     ai_msg = AIMessage(content=choice.content or "", tool_calls=tool_calls)
-    return {"messages": [ai_msg]}
+    return {"messages": [ai_msg], "iterations": state.get("iterations", 0) + 1}
 
 
 def tool_node(state: AgentState) -> dict:
-    """Son AI mesajındaki tool_calls'ları çalıştırır."""
+    """Son AI mesajındaki tool_calls'ları çalıştırır; trace ve skorları toplar."""
     last = state["messages"][-1]
     if not isinstance(last, AIMessage) or not last.tool_calls:
         return {"messages": []}
 
     tool_messages = []
+    scored: list[dict] = []
+    trace: list[dict] = []
+
     for tc in last.tool_calls:
         tool_fn = _TOOL_MAP.get(tc["name"])
+        started = time.monotonic()
         if tool_fn is None:
             content = f"Tool bulunamadı: {tc['name']}"
+            result = None
         else:
             try:
                 result = tool_fn.invoke(tc["args"])
                 content = json.dumps(result, ensure_ascii=False, default=str)
             except Exception as e:
-                content = f"Tool hatası ({tc['name']}): {e}"
+                result = None
+                content = (
+                    f"Tool hatası ({tc['name']}): {e}. "
+                    "Veritabanına erişilemiyorsa bunu kullanıcıya dürüstçe bildir."
+                )
 
-        tool_messages.append(
-            ToolMessage(content=content, tool_call_id=tc["id"])
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        trace.append({
+            "tool": tc["name"],
+            "args": {k: str(v)[:120] for k, v in (tc["args"] or {}).items()},
+            "ms": elapsed_ms,
+            "result_chars": len(content),
+        })
+        logger.info(
+            "[AGENT-TOOL] %s args=%s süre=%dms sonuç=%d karakter",
+            tc["name"], tc["args"], elapsed_ms, len(content),
         )
 
-    return {"messages": tool_messages}
+        # rank_candidates / score_candidate çıktıları state'te birikir —
+        # final cevap bu havuzdan candidate detaylarını alır
+        if tc["name"] in ("rank_candidates", "score_candidate") and result is not None:
+            if isinstance(result, list):
+                scored.extend(r for r in result if isinstance(r, dict))
+            elif isinstance(result, dict) and "score" in result:
+                scored.append(result)
+
+        tool_messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+
+    return {"messages": tool_messages, "scored_candidates": scored, "tool_trace": trace}
+
+
+def final_node(state: AgentState) -> dict:
+    """Yapılandırılmış final: {answer, candidate_ids} — serbest metin parse edilmez."""
+    client = _get_client()
+    messages = _to_openai_messages(state["messages"])
+    messages.append({"role": "user", "content": _FINAL_PROMPT})
+    try:
+        response = client.chat.completions.create(
+            model=_MODEL,
+            messages=messages,
+            temperature=0,
+            response_format={"type": "json_object"},
+        )
+        raw = json.loads(response.choices[0].message.content or "{}")
+        final = {
+            "answer": str(raw.get("answer", "")),
+            "candidate_ids": [str(c) for c in raw.get("candidate_ids", [])][:5],
+        }
+    except Exception as e:
+        logger.error("[AGENT-FINAL] yapılandırılmış cevap üretilemedi: %s", e)
+        final = {"answer": f"Cevap üretilemedi: {e}", "candidate_ids": []}
+
+    return {"final": final, "messages": [AIMessage(content=final["answer"])]}
 
 
 def should_continue(state: AgentState) -> str:
-    """Son mesajda tool_calls varsa 'tools', yoksa 'end'."""
+    """Tool çağrısı varsa ve iterasyon sınırı aşılmadıysa devam; yoksa final."""
     last = state["messages"][-1]
-    if isinstance(last, AIMessage) and last.tool_calls:
+    if (
+        isinstance(last, AIMessage)
+        and last.tool_calls
+        and state.get("iterations", 0) < _MAX_ITERATIONS
+    ):
         return "tools"
-    return "end"
+    if state.get("iterations", 0) >= _MAX_ITERATIONS:
+        logger.warning("[AGENT] iterasyon sınırına ulaşıldı (%d) — final'e geçiliyor", _MAX_ITERATIONS)
+    return "final"
 
 
 # ------------------------------------------------------------------
 # Graph inşası
 # ------------------------------------------------------------------
 
-def build_graph() -> StateGraph:
+def build_graph():
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
+    graph.add_node("final", final_node)
 
     graph.set_entry_point("agent")
-    graph.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
+    graph.add_conditional_edges("agent", should_continue, {"tools": "tools", "final": "final"})
     graph.add_edge("tools", "agent")
+    graph.add_edge("final", END)
 
-    return graph.compile()
+    return graph.compile(checkpointer=MemorySaver())
 
 
-# Singleton — modül yüklenince bir kez derlenir
+# Singleton — modül yüklenince bir kez derlenir (MemorySaver hafızası burada yaşar)
 _graph = None
 
 
@@ -187,53 +274,48 @@ def get_graph():
     return _graph
 
 
-def run_agent(query: str) -> dict:
+def run_agent(query: str, session_id: str | None = None) -> dict:
     """
     Kullanıcı sorgusunu agent'a gönderir.
-    Döner: {"answer": str, "candidates": list}
+
+    session_id verilirse aynı konuşma hafızası (thread) üzerinden devam edilir —
+    "bunlardan Ankara'da olanlar?" gibi takip soruları çalışır. Verilmezse yeni
+    bir session açılır ve ID cevapta döner.
+
+    Döner: {"answer", "candidates", "session_id", "tool_trace"}
     """
     graph = get_graph()
-    initial_state: AgentState = {
-        "messages": [HumanMessage(content=query)],
-        "query": query,
-        "final_answer": None,
-    }
-    final_state = graph.invoke(initial_state)
+    session_id = session_id or str(uuid.uuid4())
+    config = {"configurable": {"thread_id": session_id}}
 
-    last_msg = final_state["messages"][-1]
-    answer = last_msg.content if hasattr(last_msg, "content") else str(last_msg)
+    final_state = graph.invoke(
+        {
+            "messages": [HumanMessage(content=query)],
+            "iterations": 0,
+            "final": None,
+        },
+        config=config,
+    )
 
-    # tool_call_id → tool_name eşlemesi
-    tool_name_by_id: dict[str, str] = {}
-    for msg in final_state["messages"]:
-        if isinstance(msg, AIMessage) and msg.tool_calls:
-            for tc in msg.tool_calls:
-                tool_name_by_id[tc["id"]] = tc["name"]
+    final = final_state.get("final") or {"answer": "", "candidate_ids": []}
 
-    # rank_candidates ve score_candidate sonuçlarını topla
-    candidates: list[dict[str, Any]] = []
-    for msg in final_state["messages"]:
-        if not isinstance(msg, ToolMessage):
-            continue
-        tool_name = tool_name_by_id.get(msg.tool_call_id, "")
-        if tool_name not in ("rank_candidates", "score_candidate"):
-            continue
-        try:
-            data = json.loads(msg.content)
-            if isinstance(data, list):
-                candidates.extend(data)
-            elif isinstance(data, dict) and "score" in data:
-                candidates.append(data)
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    # Deduplicate by id, sort by score desc, take top 5
-    seen: set[str] = set()
-    unique: list[dict[str, Any]] = []
-    for c in sorted(candidates, key=lambda x: x.get("score", 0), reverse=True):
+    # Skorlanmış aday havuzundan, final'in seçtiği ID sırasıyla detayları getir
+    scored_by_id: dict[str, dict] = {}
+    for c in final_state.get("scored_candidates", []):
         cid = c.get("id") or c.get("name", "")
-        if cid not in seen:
-            seen.add(cid)
-            unique.append(c)
+        if cid and cid not in scored_by_id:
+            scored_by_id[cid] = c
 
-    return {"answer": answer, "candidates": unique[:5]}
+    candidates = [scored_by_id[cid] for cid in final["candidate_ids"] if cid in scored_by_id]
+    if not candidates:
+        # Final ID seçemediyse skora göre en iyi 5
+        candidates = sorted(
+            scored_by_id.values(), key=lambda x: x.get("score", 0), reverse=True
+        )[:5]
+
+    return {
+        "answer": final["answer"],
+        "candidates": candidates,
+        "session_id": session_id,
+        "tool_trace": final_state.get("tool_trace", []),
+    }
