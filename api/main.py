@@ -5,12 +5,13 @@ import logging.config
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import candidates, convert, embed, extract, ingest, jobs, process, recommend, reindex, search, write
-
-load_dotenv()
+from api.routes import candidates, convert, embed, extract, ingest, process, recommend, reindex, search, write
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -70,7 +71,6 @@ async def startup():
 # Router kayıtları
 # ---------------------------------------------------------------------------
 
-app.include_router(jobs.router, tags=["jobs"])          # /jobs/batch önce gelsin
 app.include_router(candidates.router, tags=["candidates"])
 app.include_router(ingest.router, tags=["ingest"])
 app.include_router(convert.router, tags=["convert"])
