@@ -48,7 +48,7 @@ BiIK/
 │       ├── reindex.py        # POST /reindex — Node2Vec tetikleyici
 │       ├── search.py         # GET /search — vector search
 │       ├── recommend.py      # POST /recommend — LangGraph agent
-│       └── process.py        # POST /bulk-process — SSE'li uçtan uca pipeline
+│       └── process.py        # POST /bulk-process → job_id; arka plan pipeline + GET /process/events/{id} (yeniden bağlanabilir SSE)
 ├── requirements.txt
 ├── .env                      # API key'ler (git'e gitmesin)
 ├── .gitignore
