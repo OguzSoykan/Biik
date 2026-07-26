@@ -103,6 +103,33 @@ REQUIRED_PROPS: dict[str, tuple[str, ...]] = {
     NODE_PROJE: ("name",),
 }
 
+# Label bazlı opsiyonel property'ler (şema dokümantasyonu ve text2cypher için)
+OPTIONAL_PROPS: dict[str, tuple[str, ...]] = {
+    NODE_ADAY: (),
+    NODE_YETENEK: (),
+    NODE_SIRKET: (),
+    NODE_POZISYON: (),
+    NODE_EGITIM: ("kurum", "yil"),
+    NODE_SERTIFIKA: ("yil",),
+    NODE_PROJE: ("aciklama",),
+}
+
+# İlişki bazlı property'ler (CLAUDE.md "Relation Tipleri" tablosu)
+REL_PROPS: dict[str, tuple[str, ...]] = {
+    REL_SAHIP: ("seviye", "sure_yil"),
+    REL_CALISTI: ("rol", "baslangic", "bitis"),
+    REL_POZISYONUNDA: ("baslangic", "bitis"),
+    REL_MEZUN: ("derece", "mezuniyet_yili"),
+    REL_TAMAMLADI: ("yil",),
+    REL_PROJEDE_YER_ALDI: ("rol",),
+    REL_KULLANDI: (),
+    REL_SERTIFIKA_KANITLAR: (),
+    REL_EGITIM_KAZANDIRDI: (),
+    REL_POZISYON_GEREKTIRIYOR: (),
+    REL_PROJE_SIRKET: (),
+    REL_POZISYON_SIRKET: (),
+}
+
 # SAHIP.seviye için izin verilen değerler
 SEVIYE_VALUES = {"novice", "intermediate", "expert"}
 

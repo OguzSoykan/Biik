@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 from neo4j import GraphDatabase
 
 from src.candidate_scorer import CandidateScorer
+from src.cypher_generator import CypherGenerator
 from src.graph_retriever import GraphRetriever
 from src.query_expander import QueryExpander
 from src.vector_search import embed_query, multi_label_vector_search
@@ -15,6 +16,14 @@ _DEFAULT_URI = "bolt://localhost:7687"
 
 _expander: QueryExpander | None = None
 _scorer: CandidateScorer | None = None
+_cypher_gen: CypherGenerator | None = None
+
+
+def _get_cypher_generator() -> CypherGenerator:
+    global _cypher_gen
+    if _cypher_gen is None:
+        _cypher_gen = CypherGenerator()
+    return _cypher_gen
 
 
 def _get_expander() -> QueryExpander:
@@ -166,9 +175,27 @@ def hyde_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
         driver.close()
 
 
+@tool
+def cypher_search(query: str) -> dict[str, Any]:
+    """
+    Doğal dil sorgusunu READ-ONLY Cypher'a çevirip Memgraph'ta çalıştırır.
+    Kesin filtre/kesişim/sayım soruları için kullan — örn. "AWS sertifikası
+    olan VE Google'da çalışmış adaylar", "en çok yeteneği olan 5 aday".
+    Benzerlik temelli aramalar için vector_search_candidates daha uygundur.
+    Dönüş: {query, cypher, rows, aday_ids, error, attempts}
+    """
+    driver = _get_driver()
+    try:
+        result = _get_cypher_generator().run(query, driver=driver)
+    finally:
+        driver.close()
+    return result.to_dict()
+
+
 ALL_TOOLS = [
     expand_query,
     vector_search_candidates,
+    cypher_search,
     get_candidate_profile,
     score_candidate,
     rank_candidates,

@@ -22,6 +22,7 @@ BiIK/
 │   ├── graph_validator.py    # Graph bütünlüğü: dangling edge, ilişki yönü, Aday sayısı
 │   ├── labels.py             # Label/tip sabitleri + REL_ENDPOINTS + REQUIRED_PROPS — TEK KAYNAK
 │   ├── embed_text.py         # Label bazlı embedding metni üretimi (embed_text_for)
+│   ├── cypher_generator.py   # Text→Cypher hattı: şema-farkında LLM + read-only guard
 │   ├── prompts.py            # Türkçe sistem promptu
 │   ├── groq_extractor.py     # LLM extraction — OpenAI gpt-4o-mini (sınıf adı tarihsel)
 │   ├── openai_embedder.py    # Embedding — OpenAI text-embedding-3-large
@@ -199,6 +200,7 @@ from src.base import BaseExtractor
 | 3 | Embedding (OpenAI text-embedding-3-large) | ✅ Tamamlandı |
 | 4 | Memgraph'a yazma + Node2Vec | ✅ Tamamlandı |
 | 5 | RAG Pipeline (vector search + GraphRetriever + scorer) | ✅ Tamamlandı |
+| 5b | Text→Cypher hattı (`cypher_search` + GET /search/cypher) — bkz. docs/text2cypher.md | ✅ Tamamlandı |
 | 6 | LangGraph Agent (/recommend) | ✅ Tamamlandı (hafıza yok — single-shot) |
 
 ---

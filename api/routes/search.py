@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 import os
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from neo4j import GraphDatabase
 from pydantic import BaseModel, Field
 
+from src.cypher_generator import CypherGenerator
 from src.vector_search import embed_query, multi_label_vector_search
 
 router = APIRouter()
+
+_cypher_gen: CypherGenerator | None = None
+
+
+def get_cypher_generator() -> CypherGenerator:
+    global _cypher_gen
+    if _cypher_gen is None:
+        _cypher_gen = CypherGenerator()
+    return _cypher_gen
 
 _DEFAULT_URI = "bolt://localhost:7687"
 _driver = None
@@ -88,3 +99,24 @@ async def search(body: SearchRequest):
         "total_hits": len(enriched),
         "results": enriched,
     }
+
+
+@router.get("/search/cypher")
+async def search_cypher(q: str = Query(..., min_length=1, max_length=500)):
+    """
+    Text→Cypher→Result→Text hattının debug/demo endpoint'i.
+    Ara adımların hepsi görünür: üretilen Cypher, ham row'lar, aday ID'leri.
+    """
+    generator = get_cypher_generator()
+    try:
+        result = await asyncio.to_thread(generator.run, q, get_driver())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Cypher search hatası: {e}")
+
+    payload = result.to_dict()
+    payload["answer"] = (
+        f"{len(result.aday_ids)} aday bulundu."
+        if result.error is None
+        else f"Sorgu çalıştırılamadı: {result.error}"
+    )
+    return payload
