@@ -11,25 +11,28 @@ from openai import OpenAI
 
 from src.agent.tools import ALL_TOOLS
 
-_MODEL = "llama-3.3-70b-versatile"
+_MODEL = "gpt-4o-mini"
 
 _SYSTEM_PROMPT = """\
 Sen BiIK adlı bir HR arama asistanısın. Kullanıcı sana aday arama sorguları yapar.
 
 Görevin:
-1. Sorguyu anla. Belirsizse expand_query ile genişlet.
-2. vector_search_candidates ile ilgili adayları bul.
-3. Sonuç az veya yetersizse hyde_search ile de ara (fallback).
+1. Sorguyu expand_query ile genişlet.
+2. vector_search_candidates ile adayları bul.
+3. Bulunan aday sayısı 5'ten azsa hyde_search ile de ara ve sonuçları birleştir.
 4. rank_candidates ile adayları sırala ve puanla.
-5. En iyi 5 adayı gerekçeli şekilde öner.
+5. Her zaman en iyi 5 adayı döndür — puan düşük olsa bile.
 
-Kullanıcıya Türkçe yanıt ver. Teknik detayları sade tutarak açıkla.
-Aday bulunamazsa bunu açıkça söyle ve sorguyu genişletmeyi teklif et.
+KRİTİK KURAL: "Aday bulunamadı" veya "uygun aday yok" ASLA deme.
+Veritabanında her zaman aday vardır. Sorgu kriterlerine tam uymasa bile
+en yakın 5 adayı listele, düşük puanı gerekçeyle açıkla.
+
+Kullanıcıya Türkçe yanıt ver.
 
 Yanıt formatın:
-- Kısa bir değerlendirme özeti (1-2 cümle)
-- Top 5 aday listesi (isim, puan, 1 cümle gerekçe)
-- Gerekirse ek sorgu önerileri
+- 1 cümle özet (kaç aday bulundu, genel uyum seviyesi)
+- Top 5 aday: isim | puan/100 | 1 cümle gerekçe
+- Varsa eksik kriter notu (örn: "2 yıl deneyim verisi CV'de geçmiyor")
 """
 
 
@@ -63,8 +66,7 @@ _TOOL_SCHEMAS = [
 
 def _get_client() -> OpenAI:
     return OpenAI(
-        api_key=os.getenv("GROQ_API_KEY"),
-        base_url="https://api.groq.com/openai/v1",
+        api_key=os.getenv("OPENAI_API_KEY"),
     )
 
 
@@ -180,9 +182,10 @@ def get_graph():
     return _graph
 
 
-def run_agent(query: str) -> str:
+def run_agent(query: str) -> dict:
     """
-    Kullanıcı sorgusunu agent'a gönderir, son yanıtı döner.
+    Kullanıcı sorgusunu agent'a gönderir.
+    Döner: {"answer": str, "candidates": list}
     """
     graph = get_graph()
     initial_state: AgentState = {
@@ -191,5 +194,41 @@ def run_agent(query: str) -> str:
         "final_answer": None,
     }
     final_state = graph.invoke(initial_state)
+
     last_msg = final_state["messages"][-1]
-    return last_msg.content if hasattr(last_msg, "content") else str(last_msg)
+    answer = last_msg.content if hasattr(last_msg, "content") else str(last_msg)
+
+    # tool_call_id → tool_name eşlemesi
+    tool_name_by_id: dict[str, str] = {}
+    for msg in final_state["messages"]:
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            for tc in msg.tool_calls:
+                tool_name_by_id[tc["id"]] = tc["name"]
+
+    # rank_candidates ve score_candidate sonuçlarını topla
+    candidates: list[dict[str, Any]] = []
+    for msg in final_state["messages"]:
+        if not isinstance(msg, ToolMessage):
+            continue
+        tool_name = tool_name_by_id.get(msg.tool_call_id, "")
+        if tool_name not in ("rank_candidates", "score_candidate"):
+            continue
+        try:
+            data = json.loads(msg.content)
+            if isinstance(data, list):
+                candidates.extend(data)
+            elif isinstance(data, dict) and "score" in data:
+                candidates.append(data)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    # Deduplicate by id, sort by score desc, take top 5
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for c in sorted(candidates, key=lambda x: x.get("score", 0), reverse=True):
+        cid = c.get("id") or c.get("name", "")
+        if cid not in seen:
+            seen.add(cid)
+            unique.append(c)
+
+    return {"answer": answer, "candidates": unique[:5]}

@@ -6,7 +6,7 @@ from typing import Any
 
 from openai import OpenAI
 
-_MODEL = "llama-3.3-70b-versatile"
+_MODEL = "gpt-4o-mini"
 _SCORE_PROMPT = """\
 Sen bir kıdemli İK uzmanısın. Aşağıdaki iş gereksinimini ve aday profilini incele.
 
@@ -16,10 +16,16 @@ Adayı şu kriterlere göre değerlendir:
 3. Proje deneyimi (gereksinimle örtüşen projeler var mı?)
 4. Eğitim ve sertifikalar (ek değer katıyor mu?)
 
+KRİTİK KURAL:
+- Eğer iş gereksinimi minimum deneyim süresi içeriyorsa (örn. "2 yıl", "5 yıl") ve adayın CV'sinde bu süre açıkça geçmiyorsa,
+  eksikler listesine "Minimum X yıl deneyim kriteri CV'de doğrulanamadı" yaz.
+- Her aday için mutlaka bir puan ver. Kriterleri karşılamayan adaylar daha düşük puan alır ama yine de değerlendirilir.
+- "ozet" alanında adayın gerçek durumunu kısaca belirt (kriter eksikliği varsa bunu 1 cümleyle say).
+
 Yanıtını SADECE aşağıdaki JSON formatında ver, başka hiçbir şey yazma:
 {
   "score": <0-100 arası tamsayı>,
-  "ozet": "<adayın en güçlü yönleri — 1-2 cümle>",
+  "ozet": "<adayın durumu ve en güçlü yönleri — 1-2 cümle>",
   "guclu_yonler": ["<madde 1>", "<madde 2>", ...],
   "eksikler": ["<eksik 1>", "<eksik 2>"],
   "oneri": "<evet/hayır/belki>"
@@ -35,8 +41,7 @@ class CandidateScorer:
     def __init__(self, model: str = _MODEL):
         self.model = model
         self.client = OpenAI(
-            api_key=os.getenv("GROQ_API_KEY"),
-            base_url="https://api.groq.com/openai/v1",
+            api_key=os.getenv("OPENAI_API_KEY"),
         )
 
     def score(

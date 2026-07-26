@@ -13,8 +13,22 @@ from src.vector_search import embed_query, multi_label_vector_search
 
 _DEFAULT_URI = "bolt://localhost:7687"
 
-_expander = QueryExpander()
-_scorer = CandidateScorer()
+_expander: QueryExpander | None = None
+_scorer: CandidateScorer | None = None
+
+
+def _get_expander() -> QueryExpander:
+    global _expander
+    if _expander is None:
+        _expander = QueryExpander()
+    return _expander
+
+
+def _get_scorer() -> CandidateScorer:
+    global _scorer
+    if _scorer is None:
+        _scorer = CandidateScorer()
+    return _scorer
 
 
 def _get_driver():
@@ -31,11 +45,11 @@ def expand_query(query: str) -> dict:
     Kullanıcı sorgusunu ilgili teknik terimler ve pozisyonlarla genişletir.
     Sorgu çok kısa veya belirsizse önce bu tool çağrılmalıdır.
     """
-    return _expander.expand(query)
+    return _get_expander().expand(query)
 
 
 @tool
-def vector_search_candidates(query: str, top_k: int = 8) -> list[dict[str, Any]]:
+def vector_search_candidates(query: str, top_k: int = 20) -> list[dict[str, Any]]:
     """
     Doğal dil sorgusunu embedding'e çevirir, Memgraph vector index'lerinde
     benzer node'ları bulur ve ilgili aday ID'lerini döner.
@@ -96,7 +110,7 @@ def score_candidate(query: str, aday_id: str) -> dict[str, Any]:
 
     if not ctx:
         return {"error": f"Aday bulunamadı: {aday_id}"}
-    return _scorer.score(query, ctx)
+    return _get_scorer().score(query, ctx)
 
 
 @tool
@@ -115,16 +129,16 @@ def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
     finally:
         driver.close()
 
-    return _scorer.score_many(query, contexts)
+    return _get_scorer().score_many(query, contexts)
 
 
 @tool
-def hyde_search(query: str, top_k: int = 8) -> list[dict[str, Any]]:
+def hyde_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
     """
     Hipotetik CV özeti üretip o metni embed ederek arama yapar (HyDE stratejisi).
     Normal vector search'ten farklı sonuçlar verebilir — fallback olarak kullan.
     """
-    hypothetical_cv = _expander.hyde(query)
+    hypothetical_cv = _get_expander().hyde(query)
     vec = embed_query(hypothetical_cv)
     driver = _get_driver()
     try:

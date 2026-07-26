@@ -54,14 +54,13 @@ _EXTRACT_TOOL: list[dict] = [
 
 
 class GroqExtractor(BaseExtractor):
-    def __init__(self, model: str = "llama-3.3-70b-versatile"):
+    def __init__(self, model: str = "gpt-4o-mini"):
         self.model = model
         self.client = OpenAI(
-            api_key=os.getenv("GROQ_API_KEY"),
-            base_url="https://api.groq.com/openai/v1",
+            api_key=os.getenv("OPENAI_API_KEY"),
         )
         self._request_count = 0
-        print(f"[SİSTEM] Groq Extraction Modu Aktif ({self.model})...")
+        print(f"[SİSTEM] OpenAI Extraction Modu Aktif ({self.model})...")
 
     def extract(self, text: str, annotations: list = None) -> GraphData:
         if self._request_count > 0:

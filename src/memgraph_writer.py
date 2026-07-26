@@ -64,17 +64,13 @@ class MemgraphWriter(BaseWriter):
             except Exception:
                 pass  # zaten varsa hata verir — normal
 
-        # Vector index'leri — Aşama 5 vektör araması için
+        # Vector index'leri — Memgraph 3.x DDL syntax
         for label in VECTOR_INDEX_LABELS:
             idx_name = f"idx_{label.lower()}_embedding"
             try:
                 session.run(
-                    "CALL vector_search.create_index($name, $dim, $label, $prop, $metric) YIELD *",
-                    name=idx_name,
-                    dim=_EMBEDDING_DIM,
-                    label=label,
-                    prop="embedding",
-                    metric="cos",
+                    f'CREATE VECTOR INDEX {idx_name} ON :{label}(embedding) '
+                    f'WITH CONFIG {{"dimension": {_EMBEDDING_DIM}, "distance_metric": "cos", "capacity": 1000}}'
                 )
                 print(f"  [INDEX] {idx_name} oluşturuldu")
             except Exception:

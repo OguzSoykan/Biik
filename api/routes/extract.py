@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from src.openai_extractor import OpenAIExtractor as GroqExtractor
+from src.groq_extractor import GroqExtractor
 from src.schema import GraphData
 
 DATA_DIR = Path("data")

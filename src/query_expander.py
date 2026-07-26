@@ -5,7 +5,7 @@ import os
 
 from openai import OpenAI
 
-_MODEL = "llama-3.3-70b-versatile"
+_MODEL = "gpt-4o-mini"
 
 _EXPAND_PROMPT = """\
 Bir HR arama sisteminde kullanıcı şu aday arama sorgusunu yazdı.
@@ -38,8 +38,7 @@ class QueryExpander:
     def __init__(self, model: str = _MODEL):
         self.model = model
         self.client = OpenAI(
-            api_key=os.getenv("GROQ_API_KEY"),
-            base_url="https://api.groq.com/openai/v1",
+            api_key=os.getenv("OPENAI_API_KEY"),
         )
 
     def expand(self, query: str) -> dict:

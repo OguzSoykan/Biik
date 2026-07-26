@@ -27,6 +27,6 @@ async def recommend(body: RecommendRequest):
 
     return {
         "query": body.query,
-        "answer": result["answer"],
-        "candidates": result["candidates"],
+        "answer": result.get("answer", ""),
+        "candidates": result.get("candidates", []),
     }
