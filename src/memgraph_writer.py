@@ -12,6 +12,7 @@ from src.schema import GraphData
 
 _DEFAULT_URI = "bolt://localhost:7687"
 _EMBEDDING_DIM = 3072
+_DEFAULT_VECTOR_INDEX_CAPACITY = 10000
 
 
 class MemgraphWriter(BaseWriter):
@@ -65,16 +66,23 @@ class MemgraphWriter(BaseWriter):
                 pass  # zaten varsa hata verir — normal
 
         # Vector index'leri — Memgraph 3.x DDL syntax
+        # Kapasite MEMGRAPH_VECTOR_INDEX_CAPACITY env'inden okunur; mevcut bir
+        # index'in kapasitesini değiştirmek için DROP + yeniden CREATE gerekir.
+        capacity = int(
+            os.getenv("MEMGRAPH_VECTOR_INDEX_CAPACITY", _DEFAULT_VECTOR_INDEX_CAPACITY)
+        )
         for label in VECTOR_INDEX_LABELS:
             idx_name = f"idx_{label.lower()}_embedding"
             try:
                 session.run(
                     f'CREATE VECTOR INDEX {idx_name} ON :{label}(embedding) '
-                    f'WITH CONFIG {{"dimension": {_EMBEDDING_DIM}, "distance_metric": "cos", "capacity": 1000}}'
+                    f'WITH CONFIG {{"dimension": {_EMBEDDING_DIM}, "distance_metric": "cos", "capacity": {capacity}}}'
                 )
-                print(f"  [INDEX] {idx_name} oluşturuldu")
+                print(f"  [INDEX] {idx_name} oluşturuldu (capacity={capacity})")
             except Exception:
-                pass  # zaten varsa hata verir — normal
+                # Zaten varsa hata verir — normal. Kapasite artırımı için:
+                # DROP VECTOR INDEX idx_... ; sonra writer'ı yeniden başlat.
+                pass
 
     # ------------------------------------------------------------------
     # Batch transaction functions

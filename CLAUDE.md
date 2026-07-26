@@ -18,8 +18,10 @@ BiIK/
 ├── uploads/                  # Yüklenen ham dosyalar
 ├── src/
 │   ├── base.py               # Abstract sınıflar (BaseExtractor, BaseEmbedder, BaseWriter)
-│   ├── schema.py             # Pydantic modelleri (Entity, Relationship, GraphData)
-│   ├── labels.py             # Node label ve relation tip sabitleri — TEK KAYNAK
+│   ├── schema.py             # Pydantic modelleri — label/tip/ID/property validasyonu + normalize
+│   ├── graph_validator.py    # Graph bütünlüğü: dangling edge, ilişki yönü, Aday sayısı
+│   ├── labels.py             # Label/tip sabitleri + REL_ENDPOINTS + REQUIRED_PROPS — TEK KAYNAK
+│   ├── embed_text.py         # Label bazlı embedding metni üretimi (embed_text_for)
 │   ├── prompts.py            # Türkçe sistem promptu
 │   ├── groq_extractor.py     # LLM extraction — OpenAI gpt-4o-mini (sınıf adı tarihsel)
 │   ├── openai_embedder.py    # Embedding — OpenAI text-embedding-3-large
@@ -110,6 +112,19 @@ BiIK/
 - Türkçe karakter yok (ş→s, ı→i, ö→o, ü→u, ç→c, ğ→g)
 - Prefix zorunlu: `aday_`, `skill_`, `sirket_`, `pozisyon_`, `egitim_`, `sertifika_`, `proje_`
 
+### Programatik Validasyon (Aşama 1 güçlendirmesi)
+
+Şema kuralları artık sadece prompt'ta değil, kodda da zorlanır:
+- `src/schema.py`: `Entity.label` ve `Relationship.type` Literal — geçersiz değer parse'ta reddedilir.
+  ID normalize edilir (Türkçe karakter → ASCII, `yetenek_` → `skill_`), eksik `name` ID'den türetilir,
+  zorunlu property'ler (`REQUIRED_PROPS`) ve `SAHIP.seviye` değerleri doğrulanır.
+- `src/graph_validator.py` → `validate_and_normalize(raw)`: dangling edge atılır, ters yönlü
+  ilişki çevrilir, uç label'ı uyumsuz ilişki atılır, duplicate entity birleştirilir (warning);
+  geçersiz entity/tip ve Aday sayısı ≠ 1 error'dur — error'lu graph Memgraph'a yazılmaz.
+- `GroqExtractor.extract()`: validasyon hatalarını LLM'e geri verip 1 kez düzeltme denemesi yapar.
+- Mevcut output dosyalarını denetlemek için: `python scripts/validate_outputs.py [--verbose]`
+- Testler: `python -m pytest tests/`
+
 ---
 
 ## Kod Standartları
@@ -149,10 +164,11 @@ Bu pattern `extract.py`, `embed.py`, `write.py` içinde uygulanmıştır.
 ### Environment Variables
 
 ```bash
-OPENAI_API_KEY=...      # Extraction (gpt-4o-mini) + Embedding (text-embedding-3-large)
-MEMGRAPH_URI=...        # Opsiyonel, default: bolt://localhost:7687
-MEMGRAPH_USER=...       # Opsiyonel
-MEMGRAPH_PASSWORD=...   # Opsiyonel
+OPENAI_API_KEY=...                    # Extraction (gpt-4o-mini) + Embedding (text-embedding-3-large)
+MEMGRAPH_URI=...                      # Opsiyonel, default: bolt://localhost:7687
+MEMGRAPH_USER=...                     # Opsiyonel
+MEMGRAPH_PASSWORD=...                 # Opsiyonel
+MEMGRAPH_VECTOR_INDEX_CAPACITY=...    # Opsiyonel, default: 10000 (mevcut index'i değiştirmek DROP+CREATE ister)
 ```
 
 `.env` dosyası git'e gitmez. Yeni değişken eklenince hem `.env`'e hem bu dokümana yaz.
@@ -193,13 +209,20 @@ from src.base import BaseExtractor
 **Boyut:** 3072-dim
 **Kütüphane:** `openai`
 
-**Ne embed edilir** (`src/labels.py` → `EMBEDDABLE_LABELS`):
+**Ne embed edilir** (`src/labels.py` → `EMBEDDABLE_LABELS`, metin üretimi `src/embed_text.py`):
 - `Yetenek`: `name` field'ı
 - `Pozisyon`: `name` field'ı
 - `Proje`: `name + aciklama` birleşimi
 - `Sirket`: `name` field'ı
-- `Egitim`: `name` field'ı
+- `Egitim`: `derece + kurum` birleşimi (Egitim'de `name` yoktur!)
+- `Sertifika`: `name` field'ı
 - `Aday` embed edilmez
+- `name` eksikse ID'den türetilir (`skill_machine_learning` → "Machine Learning")
+
+**Batch:** Embedding'ler 100'lük batch'lerle tek API çağrısında gönderilir.
+**Eksik embedding telafisi:** `POST /reindex-embeddings` — Memgraph'ta `embedding IS NULL`
+olan embed edilebilir node'ları bulur ve tamamlar. Kapsama raporu:
+`python scripts/embedding_coverage.py`
 
 **Çıktı:** Her entity'nin `properties` dict'ine `embedding: List[float]` eklenir
 **Rate limit:** Dakikada 1500 token — `time.sleep(0.1)` yeterli

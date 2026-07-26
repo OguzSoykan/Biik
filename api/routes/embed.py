@@ -7,6 +7,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from src.embed_text import embed_text_for
+from src.labels import EMBEDDABLE_LABELS
 from src.openai_embedder import OpenAIEmbedder
 from src.schema import GraphData
 
@@ -28,10 +30,14 @@ def get_embedder() -> OpenAIEmbedder:
 
 
 def _already_embedded(graph_data: GraphData) -> bool:
-    return any(
-        len(e.properties.get("embedding", [])) > 0
-        for e in graph_data.entities
-    )
+    """Embed edilebilir ve metni türetilebilen TÜM node'lar embedding'liyse True."""
+    targets = [
+        e for e in graph_data.entities
+        if e.label in EMBEDDABLE_LABELS and embed_text_for(e.label, e.properties, e.id)
+    ]
+    if not targets:
+        return True
+    return all(len(e.properties.get("embedding") or []) > 0 for e in targets)
 
 
 # ---------------------------------------------------------------------------
