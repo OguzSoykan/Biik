@@ -95,6 +95,12 @@ BiIK/
 | `PROJE_SIRKET` | Proje | Sirket | Proje hangi şirkette yapıldı |
 | `POZISYON_SIRKET` | Pozisyon | Sirket | Pozisyon hangi şirkette tutuldu |
 
+**Sistem seviyesi (extraction şeması DIŞI — LLM üretemez)**
+
+| Tip | Source | Target | Açıklama |
+|-----|--------|--------|----------|
+| `HAKKINDA` | GeriBildirim | Aday | HR kullanıcısının 👍/👎 geri bildirimi (POST /feedback yazar) |
+
 ### ID Formatı
 
 ```
@@ -199,9 +205,12 @@ from src.base import BaseExtractor
 | 2 | LLM extraction (OpenAI gpt-4o-mini) | ✅ Tamamlandı |
 | 3 | Embedding (OpenAI text-embedding-3-large) | ✅ Tamamlandı |
 | 4 | Memgraph'a yazma + Node2Vec | ✅ Tamamlandı |
-| 5 | RAG Pipeline (vector search + GraphRetriever + scorer) | ✅ Tamamlandı |
+| 5 | RAG Pipeline (vector search + GraphRetriever + hibrit skorlama) — bkz. docs/skorlama.md | ✅ Tamamlandı |
 | 5b | Text→Cypher hattı (`cypher_search` + GET /search/cypher) — bkz. docs/text2cypher.md | ✅ Tamamlandı |
-| 6 | LangGraph Agent (/recommend) | ✅ Tamamlandı (hafıza yok — single-shot) |
+| 6 | LangGraph Agent (/recommend): konuşma hafızası (session_id), iterasyon sınırı, tool-trace — bkz. docs/agent-orchestration.md | ✅ Tamamlandı |
+| 7 | Feedback loop (POST /feedback + re-ranking ±5) — bkz. docs/feedback-loop.md | ✅ Tamamlandı |
+
+Bileşen dokümanları: `docs/README.md`
 
 ---
 
