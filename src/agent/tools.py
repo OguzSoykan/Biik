@@ -48,6 +48,49 @@ def _get_driver():
     return GraphDatabase.driver(uri, auth=auth)
 
 
+# Vector hit'lerinden adaya giden YÖNLÜ, ilgili yollar (yönsüz *1..2 yerine):
+# doğrudan aday->hit ilişkileri + projede kullanılan beceriler (aday->proje->skill).
+_RANK_QUERY = """
+UNWIND $ids AS hid
+MATCH (aday:Aday)-[:SAHIP|CALISTI|MEZUN|POZISYONUNDA|TAMAMLADI|PROJEDE_YER_ALDI]->(n {id: hid})
+RETURN hid AS hit_id, aday.id AS aday_id, coalesce(aday.name, aday.id) AS name
+UNION
+UNWIND $ids AS hid
+MATCH (aday:Aday)-[:PROJEDE_YER_ALDI]->(:Proje)-[:KULLANDI]->(n {id: hid})
+RETURN hid AS hit_id, aday.id AS aday_id, coalesce(aday.name, aday.id) AS name
+"""
+
+_POOL_PER_LABEL = 25   # her label'dan çekilen hit sayısı (havuz)
+_CANDIDATE_LIMIT = 20  # LLM'e giden, alakaya göre sıralı aday sayısı
+
+
+def _relevance_ranked_candidates(session, hits, limit=_CANDIDATE_LIMIT):
+    """Adayları vektör alakasına göre sıralar (keyfi LIMIT yerine).
+
+    Her adayın skoru: bağlı olduğu hit düğümlerinin yakınlık ağırlıklarının
+    toplamı — böylece hem GÜÇLÜ eşleşen hem de BİRDEN ÇOK kritere değen adaylar
+    öne çıkar. En iyi `limit` aday döner.
+    """
+    # distance küçük → ağırlık büyük (her zaman pozitif, monoton azalan)
+    weight = {h["id"]: 1.0 / (1.0 + max(0.0, float(h["score"]))) for h in hits}
+    if not weight:
+        return []
+    rows = session.run(_RANK_QUERY, ids=list(weight.keys())).data()
+
+    agg: dict[str, dict] = {}
+    for r in rows:
+        aid = r.get("aday_id")
+        if not aid:
+            continue
+        entry = agg.setdefault(aid, {"id": aid, "name": r["name"], "relevance": 0.0})
+        entry["relevance"] += weight.get(r["hit_id"], 0.0)
+
+    ranked = sorted(agg.values(), key=lambda x: x["relevance"], reverse=True)
+    for r in ranked:
+        r["relevance"] = round(r["relevance"], 3)
+    return ranked[:limit]
+
+
 @tool
 def expand_query(query: str) -> dict:
     """
@@ -57,34 +100,47 @@ def expand_query(query: str) -> dict:
     return _get_expander().expand(query)
 
 
+def _multi_term_hits(query: str, driver, top_k: int) -> list[dict[str, Any]]:
+    """Sorguyu VE genişletilmiş eş anlamlılarını AYRI AYRI embed edip arar,
+    hit'leri birleştirir (aynı node için en iyi mesafe tutulur).
+
+    Neden: tek embedding çok anlamlı kelimelerde yanlış kümeye yapışabiliyor —
+    ör. "doktor" → "doctorate/PhD" node'ları. "physician, MBBS" gibi eş
+    anlamlılar ayrı aranınca doğru node'lar da havuza girer.
+    """
+    terms = [query]
+    try:
+        exp = _get_expander().expand(query)
+        extra = (exp.get("expanded_terms") or []) + (exp.get("related_positions") or [])
+        terms += [t for t in extra if t and t.strip()][:5]
+    except Exception:
+        pass
+
+    best: dict[str, dict[str, Any]] = {}
+    for term in dict.fromkeys(terms):
+        try:
+            vec = embed_query(term)
+            for h in multi_label_vector_search(vec, top_k_per_label=top_k, driver=driver):
+                cur = best.get(h["id"])
+                if cur is None or h["score"] < cur["score"]:
+                    best[h["id"]] = h
+        except Exception as e:
+            print(f"  [WARN] '{term}' araması atlandı: {e}")
+    return sorted(best.values(), key=lambda x: x["score"])
+
+
 @tool
-def vector_search_candidates(query: str, top_k: int = 20) -> list[dict[str, Any]]:
+def vector_search_candidates(query: str, top_k: int = _POOL_PER_LABEL) -> dict[str, Any]:
     """
-    Doğal dil sorgusunu embedding'e çevirir, Memgraph vector index'lerinde
-    benzer node'ları bulur ve ilgili aday ID'lerini döner.
+    Sorguyu VE eş anlamlılarını embedding'e çevirir, Memgraph vector
+    index'lerinde benzer node'ları bulur ve adayları VEKTÖR ALAKASINA göre
+    sıralayıp döner. En alakalı adaylar listenin başındadır.
     """
-    vec = embed_query(query)
     driver = _get_driver()
     try:
-        hits = multi_label_vector_search(vec, top_k_per_label=top_k, driver=driver)
-        hit_ids = [h["id"] for h in hits]
-
+        hits = _multi_term_hits(query, driver, top_k)
         with driver.session() as session:
-            result = session.run(
-                """
-                UNWIND $ids AS node_id
-                MATCH (n {id: node_id})
-                MATCH (aday:Aday)-[*1..2]-(n)
-                RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
-                LIMIT 20
-                """,
-                ids=hit_ids,
-            )
-            candidates = [
-                {"id": r["aday_id"], "name": r["aday_name"]}
-                for r in result
-                if r["aday_id"]
-            ]
+            candidates = _relevance_ranked_candidates(session, hits)
         return {"hits": hits[:10], "candidates": candidates}
     finally:
         driver.close()
@@ -126,7 +182,6 @@ def score_candidate(query: str, aday_id: str) -> dict[str, Any]:
 def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
     """
     Verilen aday listesini deterministik skor + LLM anlatısıyla sıralar.
-    Benzer sorgulardaki geçmiş 👍/👎 feedback'leri skoru en fazla ±5 puan oynatır.
     En uygun adaylar başta gelecek şekilde puanlı liste döner.
     """
     driver = _get_driver()
@@ -136,25 +191,7 @@ def rank_candidates(query: str, aday_ids: list[str]) -> list[dict[str, Any]]:
                 ctx for aday_id in aday_ids
                 if (ctx := retriever.get_candidate_context(aday_id))
             ]
-        results = _get_scorer().score_many(query, contexts)
-
-        # Feedback re-ranking beslemesi — hata durumunda sessizce atlanır
-        try:
-            from api.routes.feedback import fetch_feedbacks
-            from src.scoring.feedback import apply_adjustment, feedback_adjustment
-
-            feedbacks = fetch_feedbacks(driver, [r["id"] for r in results if r.get("id")])
-            if feedbacks:
-                query_vec = embed_query(query)
-                for r in results:
-                    fbs = feedbacks.get(r.get("id"), [])
-                    if fbs:
-                        apply_adjustment(r, feedback_adjustment(query_vec, fbs))
-                results.sort(key=lambda x: x.get("score", 0), reverse=True)
-        except Exception as e:
-            print(f"  [WARN] feedback re-ranking atlandı: {e}")
-
-        return results
+        return _get_scorer().score_many(query, contexts)
     finally:
         driver.close()
 
@@ -170,24 +207,8 @@ def hyde_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
     driver = _get_driver()
     try:
         hits = multi_label_vector_search(vec, top_k_per_label=top_k, driver=driver)
-        hit_ids = [h["id"] for h in hits]
-
         with driver.session() as session:
-            result = session.run(
-                """
-                UNWIND $ids AS node_id
-                MATCH (n {id: node_id})
-                MATCH (aday:Aday)-[*1..2]-(n)
-                RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
-                LIMIT 20
-                """,
-                ids=hit_ids,
-            )
-            candidates = [
-                {"id": r["aday_id"], "name": r["aday_name"]}
-                for r in result
-                if r["aday_id"]
-            ]
+            candidates = _relevance_ranked_candidates(session, hits)
         return {"hypothetical_cv": hypothetical_cv[:200] + "...", "candidates": candidates}
     finally:
         driver.close()

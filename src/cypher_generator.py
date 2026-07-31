@@ -8,6 +8,7 @@ from typing import Any
 
 from openai import OpenAI
 
+from src.config import get_chat_model
 from src.labels import (
     ALL_NODE_LABELS,
     OPTIONAL_PROPS,
@@ -19,7 +20,6 @@ from src.labels import (
 
 logger = logging.getLogger(__name__)
 
-_MODEL = "gpt-4o-mini"
 _DEFAULT_LIMIT = 50
 
 
@@ -65,6 +65,12 @@ Türkçe doğal dil sorgusunu TEK bir READ-ONLY Cypher sorgusuna çevir.
 - embedding property'sini asla RETURN etme.
 - Sorguya LIMIT ekle (max {_DEFAULT_LIMIT}).
 - Yalnızca Cypher döndür — açıklama, markdown, yorum yazma.
+- İsim/kurum/şirket/okul/sertifika eşleştirirken filtreye SADECE en ayırt edici
+  tek kelimeyi koy (ör. "MEF Üniversitesi" → 'mef', "Google Inc." → 'google').
+  "üniversite", "university", "mezunu", "şirket", "company", "sertifikası" gibi
+  jenerik/ek kelimeleri filtreye KOYMA — eşleşmeyi kırarlar.
+- Veriler İngilizce saklanmış olabilir (ör. kurum = "MEF University"); bu yüzden
+  Türkçe ekleri değil, özel ismin çekirdek kelimesini kullan.
 
 ## Örnekler
 Soru: "Python bilen adaylar"
@@ -86,6 +92,34 @@ MATCH (aday:Aday)-[:SAHIP]->(y:Yetenek)
 RETURN aday.id AS aday_id, aday.name AS aday_name, count(y) AS yetenek_sayisi
 ORDER BY yetenek_sayisi DESC
 LIMIT 5
+
+Soru: "MEF Üniversitesi mezunu adaylar"   (dikkat: sadece 'mef' ile eşleştir)
+MATCH (aday:Aday)-[:MEZUN]->(e:Egitim)
+WHERE toLower(e.kurum) CONTAINS 'mef'
+RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+LIMIT {_DEFAULT_LIMIT}
+
+Soru: "Mehmet adlı aday" / "Mehmet'in CV'si"
+MATCH (aday:Aday)
+WHERE toLower(aday.name) CONTAINS 'mehmet'
+RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+LIMIT {_DEFAULT_LIMIT}
+
+Soru: "doktor arıyorum"   (meslek soruları: meslek bir Yetenek DEĞİLDİR —
+Egitim.derece ve CALISTI.rol alanlarında, İngilizce eş anlamlılarla ara)
+MATCH (aday:Aday)-[:MEZUN]->(e:Egitim)
+WHERE toLower(coalesce(e.derece, '')) CONTAINS 'medicine'
+   OR toLower(coalesce(e.derece, '')) CONTAINS 'mbbs'
+   OR toLower(coalesce(e.derece, '')) = 'md'
+RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+UNION
+MATCH (aday:Aday)-[c:CALISTI]->()
+WHERE toLower(coalesce(c.rol, '')) CONTAINS 'physician'
+   OR toLower(coalesce(c.rol, '')) CONTAINS 'doctor'
+RETURN DISTINCT aday.id AS aday_id, aday.name AS aday_name
+LIMIT {_DEFAULT_LIMIT}
+Aynı kalıbı diğer meslekler için de uygula (avukat→law/llb/attorney,
+hemşire→nursing/nurse, öğretmen→education/teacher vb.).
 """
 
 # ---------------------------------------------------------------------------
@@ -207,8 +241,8 @@ class CypherGenerator:
        verilip 1 kez düzelttirilir (self-correction).
     """
 
-    def __init__(self, model: str = _MODEL):
-        self.model = model
+    def __init__(self, model: str | None = None):
+        self.model = model or get_chat_model()
         self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
     def _llm_cypher(self, messages: list[dict]) -> str:

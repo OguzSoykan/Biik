@@ -211,7 +211,38 @@ class GraphRetriever:
                 for r in rows
             ]
 
+            # GraphRAG: bir adayın efektif skill kümesi yalnızca SAHIP değildir.
+            # Projede KULLANDI, eğitimde EGITIM_KAZANDIRDI, sertifikada
+            # SERTIFIKA_KANITLAR ile kanıtlanan skill'ler de adayındır. Bazı CV'ler
+            # skill'i doğrudan adaya (SAHIP) bağlamaz — sadece projeye bağlar; bunları
+            # dahil etmezsek aday "skillsiz" görünür. Skorlama bunları da görsün.
+            self._augment_skills(context)
+
             return context
+
+    @staticmethod
+    def _augment_skills(context: dict[str, Any]) -> None:
+        """SAHIP dışı yollarla kanıtlanan skill'leri context['skills']'e ekler
+        (isim bazında tekilleştirir; kaynak 'source' alanında tutulur)."""
+        seen = {(s.get("name") or "").strip().lower() for s in context["skills"] if s.get("name")}
+
+        def add(name: str, source: str) -> None:
+            key = (name or "").strip().lower()
+            if key and key not in seen:
+                seen.add(key)
+                context["skills"].append(
+                    {"id": None, "name": name, "seviye": None, "sure_yil": None, "source": source}
+                )
+
+        for p in context.get("projects", []):
+            for name in p.get("used_skills", []):
+                add(name, "proje")
+        for e in context.get("education", []):
+            for name in e.get("learned_skills", []):
+                add(name, "egitim")
+        for c in context.get("certificates", []):
+            for name in c.get("proven_skills", []):
+                add(name, "sertifika")
 
     # ------------------------------------------------------------------
     # Vektör arama sonucundan birden fazla aday'ı toplu çek

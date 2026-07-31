@@ -8,6 +8,7 @@ import time
 from openai import OpenAI
 
 from src.base import BaseExtractor
+from src.config import get_chat_model
 from src.graph_validator import validate_and_normalize
 from src.prompts import EXTRACTION_PROMPT
 from src.schema import GraphData
@@ -56,8 +57,8 @@ _EXTRACT_TOOL: list[dict] = [
 
 
 class GroqExtractor(BaseExtractor):
-    def __init__(self, model: str = "gpt-4o-mini"):
-        self.model = model
+    def __init__(self, model: str | None = None):
+        self.model = model or get_chat_model()
         self.client = OpenAI(
             api_key=os.getenv("OPENAI_API_KEY"),
         )

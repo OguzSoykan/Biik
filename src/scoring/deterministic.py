@@ -31,10 +31,16 @@ WEIGHTS = {
 SEVIYE_FACTOR = {"novice": 0.5, "intermediate": 0.75, "expert": 1.0}
 _DEFAULT_SEVIYE_FACTOR = 0.75
 
+# SAHIP dışı (proje/eğitim/sertifika ile kanıtlanan) skill'lere uygulanan indirim
+_EVIDENCED_SKILL_FACTOR = 0.85
+
 # Eşleşme güçleri
 _EXACT = 1.0
 _PARTIAL = 0.7          # substring / token kesişimi
-_SEMANTIC_THRESHOLD = 0.85  # similarity_fn verilmişse bu eşiğin üstü kısmi eşleşme sayılır
+# Anlamsal (embedding) eşleşme — cosine eşikleri kademeli güce çevrilir.
+# text-embedding-3-large ölçümü (eval_scoring.py kalibrasyonu): TR<->EN yakın
+# eş anlam ~0.49-0.57, alakasız ~0.16-0.29. Bu yüzden eşikler bu banda göre.
+_SEMANTIC_TIERS = ((0.58, 0.85), (0.50, 0.65), (0.42, 0.5))
 
 _TURKISH_MAP = str.maketrans("şıöüçğŞİÖÜÇĞ", "sioucgSIOUCG")
 
@@ -61,8 +67,12 @@ def _match_strength(
     union = w_tokens | c_tokens
     if union and len(w_tokens & c_tokens) / len(union) >= 0.5:
         return _PARTIAL
-    if similarity_fn is not None and similarity_fn(wanted, candidate) > _SEMANTIC_THRESHOLD:
-        return _PARTIAL
+    # Anlamsal eşleşme: cosine'i kademeli güce çevir (sözcüksel ıska için son çare)
+    if similarity_fn is not None:
+        sim = similarity_fn(wanted, candidate)
+        for threshold, strength in _SEMANTIC_TIERS:
+            if sim >= threshold:
+                return strength
     return 0.0
 
 
@@ -157,16 +167,30 @@ def _score_skills(
             yil_factor = min(1.0, 0.7 + 0.1 * float(sure_yil)) if sure_yil else 1.0
         except (TypeError, ValueError):
             yil_factor = 1.0
-        contributions.append(strength * factor * yil_factor)
+        # Doğrudan beyan edilen (SAHIP) skill, dolaylı kanıtlanandan (proje/eğitim/
+        # sertifika) daha güçlü bir iddiadır — dolaylıları hafifçe indir.
+        source_factor = _EVIDENCED_SKILL_FACTOR if cs.get("source") else 1.0
+        contributions.append(strength * factor * yil_factor * source_factor)
 
-        parts = [f"SAHIP({seviye or 'seviye?'})"]
+        source = cs.get("source")
+        parts = [source.upper()] if source else [f"SAHIP({seviye or 'seviye?'})"]
         supports = evidence_map.get(_norm(cs.get("name") or ""), [])
         if supports:
             supported += 1
             parts.extend(supports)
         evidence_lines.append(f"{cs.get('name')}: {' + '.join(parts)}")
 
-    skill_match = sum(contributions) / len(contributions)
+    # Sorgu genişletmesi 10 teğet skill üretir; adayı SAHİP OLMADIĞI teğet
+    # skill'ler için cezalandırmak (mean-over-all) gerçek eşleşmeleri ~0'a çeker.
+    # Bunun yerine: eşleşen skill'lerin ortalaması × hafif kapsam bonusu.
+    # Hiç eşleşme yoksa 0 (distractor'lar düşük kalır).
+    positive = [c for c in contributions if c > 0]
+    if positive:
+        mean_positive = sum(positive) / len(positive)
+        coverage = 0.7 + 0.3 * min(1.0, len(positive) / 3.0)
+        skill_match = min(1.0, mean_positive * coverage)
+    else:
+        skill_match = 0.0
     evidence_bonus = (supported / matched) if matched else 0.0
     return skill_match, evidence_bonus, evidence_lines
 
@@ -199,9 +223,14 @@ _YEAR_RE = re.compile(r"(19|20)\d{2}")
 
 
 def _total_experience_years(ctx: dict) -> float | None:
-    """CALISTI baslangic/bitis yıllarından toplam deneyim. Hesaplanamazsa None."""
-    spans: list[float] = []
+    """CALISTI baslangic/bitis yıllarından toplam deneyim. Hesaplanamazsa None.
+
+    Örtüşen dönemler BİRLEŞTİRİLİR: aynı yıllarda birden çok pozisyon/şirket
+    olan adayda süreler toplanmaz (aksi hâlde "147 yıl deneyim" gibi absürt
+    sonuçlar çıkıyor). Takvimde gerçekten çalışılmış yıl sayısı döner.
+    """
     current_year = datetime.now().year
+    intervals: list[tuple[int, int]] = []
     for c in ctx.get("companies") or []:
         start_m = _YEAR_RE.search(str(c.get("baslangic") or ""))
         if not start_m:
@@ -209,11 +238,23 @@ def _total_experience_years(ctx: dict) -> float | None:
         start = int(start_m.group(0))
         end_m = _YEAR_RE.search(str(c.get("bitis") or ""))
         end = int(end_m.group(0)) if end_m else current_year
+        end = min(end, current_year)  # gelecekteki bitiş tarihlerini bugüne kırp
         if end >= start:
-            spans.append(end - start)
-    if not spans:
+            intervals.append((start, end))
+    if not intervals:
         return None
-    return float(sum(spans))
+
+    intervals.sort()
+    total = 0
+    cur_start, cur_end = intervals[0]
+    for start, end in intervals[1:]:
+        if start <= cur_end:            # örtüşüyor veya bitişik → birleştir
+            cur_end = max(cur_end, end)
+        else:                           # kopuk dönem → öncekini say, yeniye geç
+            total += cur_end - cur_start
+            cur_start, cur_end = start, end
+    total += cur_end - cur_start
+    return float(total)
 
 
 def _score_experience(req: Requirements, ctx: dict) -> tuple[float | None, list[str]]:

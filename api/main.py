@@ -11,7 +11,7 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import candidates, convert, embed, extract, feedback, ingest, process, recommend, reindex, search, write
+from api.routes import candidates, convert, embed, extract, ingest, process, recommend, reindex, search, write
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -81,7 +81,6 @@ app.include_router(reindex.router, tags=["reindex"])
 app.include_router(search.router, tags=["search"])
 app.include_router(recommend.router, tags=["recommend"])
 app.include_router(process.router, tags=["process"])
-app.include_router(feedback.router, tags=["feedback"])
 
 
 if __name__ == "__main__":

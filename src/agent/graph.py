@@ -15,10 +15,10 @@ from langgraph.graph.message import add_messages
 from openai import OpenAI
 
 from src.agent.tools import ALL_TOOLS
+from src.config import get_chat_model
 
 logger = logging.getLogger(__name__)
 
-_MODEL = "gpt-4o-mini"
 _MAX_ITERATIONS = 8
 
 _SYSTEM_PROMPT = """\
@@ -27,19 +27,31 @@ Konuşma hafızan vardır — kullanıcı önceki sorulara atıfta bulunabilir
 ("bunlardan Ankara'da olanlar?" gibi); bağlamı önceki mesajlardan takip et.
 
 Görevin:
-1. Sorguyu expand_query ile genişlet.
+1. Sorguyu expand_query ile genişlet (yalnızca benzerlik temelli aramalarda gerekli).
 2. Adayları bul — doğru arama tool'unu seç:
-   - Kesin filtre/kesişim/sayım soruları (örn. "X sertifikası olan VE Y'de
-     çalışmış", "en çok projesi olan 5 aday") → cypher_search
-   - Benzerlik/yakınlık temelli aramalar (örn. "ML konusunda güçlü biri")
-     → vector_search_candidates
-   - Gerekirse ikisini birlikte kullanıp sonuçları birleştir.
-3. Bulunan aday sayısı 5'ten azsa hyde_search ile de ara ve sonuçları birleştir.
-4. rank_candidates ile adayları sırala ve puanla.
+   - KESİN kritere dayanan sorular → cypher_search. Şunlar KESİN kriterdir:
+     * Kişi adı ("Mehmet adlı aday", "Ayşe'nin CV'si", tek başına bir isim)
+     * Belirli üniversite/okul ("MEF Üniversitesi mezunu")
+     * Belirli şirket ("Google'da çalışmış")
+     * Belirli sertifika ("AWS sertifikası olan")
+     * MESLEK/unvan ("doktor", "avukat", "hemşire", "öğretmen") — meslekler
+       eğitim derecesi ve iş rollerinde saklıdır, cypher_search bunu bilir
+     * Kesişim/sayım ("X VE Y", "en çok projesi olan 5 aday")
+   - Benzerlik/yakınlık temelli aramalar (örn. "ML konusunda güçlü biri",
+     "deneyimli backend developer") → vector_search_candidates
+3. Sorgu benzerlik temelliyse ve bulunan aday 5'ten azsa hyde_search ile de ara.
+   KESİN kriter sorgularında hyde_search ve vector_search KULLANMA —
+   alakasız adayları karıştırır.
+4. rank_candidates ile adayları sırala ve puanla. cypher_search aday döndürdüyse
+   o adayları MUTLAKA dahil et: kriteri karşıladıkları KESİNDİR, puanı düşük olsa
+   bile listele.
 5. En iyi 5 adayı döndür.
 
 Dürüstlük kuralları:
-- Arama sonuç döndürdüyse, kriterlere tam uymasa bile en yakın 5 adayı listele
+- cypher_search bir adayı yapısal kriterle (isim/üniversite/şirket/sertifika)
+  bulduysa o kriteri karşıladığını KABUL et. "Kriteri karşılamıyor" DEME —
+  yalnızca genel uygunluk/puan hakkında yorum yap.
+- Arama sonuç döndürdüyse, kriterlere tam uymasa bile en yakın adayları listele
   ve düşük puanı gerekçesiyle açıkla.
 - Araçlar hata veriyorsa (örn. veritabanı bağlantısı yok) veya veritabanı
   gerçekten boşsa bunu AÇIKÇA söyle — aday uydurma, olmayan sonucu varmış
@@ -134,7 +146,7 @@ def agent_node(state: AgentState) -> dict:
     """LLM'i çağır — tool kullanıp kullanmayacağına karar verir."""
     client = _get_client()
     response = client.chat.completions.create(
-        model=_MODEL,
+        model=get_chat_model(),
         messages=_to_openai_messages(state["messages"]),
         tools=_TOOL_SCHEMAS,
         tool_choice="auto",
@@ -214,7 +226,7 @@ def final_node(state: AgentState) -> dict:
     messages.append({"role": "user", "content": _FINAL_PROMPT})
     try:
         response = client.chat.completions.create(
-            model=_MODEL,
+            model=get_chat_model(),
             messages=messages,
             temperature=0,
             response_format={"type": "json_object"},
@@ -306,12 +318,16 @@ def run_agent(query: str, session_id: str | None = None) -> dict:
         if cid and cid not in scored_by_id:
             scored_by_id[cid] = c
 
+    # Önce final'in seçtikleri (en iyiler), ardından puanlanmış DİĞER tüm adaylar
+    # skora göre — UI ilk 5'i gösterir, "tümünü göster" ile geri kalan açılır.
     candidates = [scored_by_id[cid] for cid in final["candidate_ids"] if cid in scored_by_id]
-    if not candidates:
-        # Final ID seçemediyse skora göre en iyi 5
-        candidates = sorted(
-            scored_by_id.values(), key=lambda x: x.get("score", 0), reverse=True
-        )[:5]
+    picked = {c.get("id") for c in candidates}
+    rest = sorted(
+        (c for cid, c in scored_by_id.items() if cid not in picked),
+        key=lambda x: x.get("score", 0),
+        reverse=True,
+    )
+    candidates.extend(rest)
 
     return {
         "answer": final["answer"],

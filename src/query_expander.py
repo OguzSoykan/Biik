@@ -5,7 +5,7 @@ import os
 
 from openai import OpenAI
 
-_MODEL = "gpt-4o-mini"
+from src.config import get_chat_model
 
 _EXPAND_PROMPT = """\
 Bir HR arama sisteminde kullanıcı şu aday arama sorgusunu yazdı.
@@ -35,8 +35,8 @@ class QueryExpander:
     - hyde(): Hipotetik CV özeti üretir (HyDE — Hypothetical Document Embedding)
     """
 
-    def __init__(self, model: str = _MODEL):
-        self.model = model
+    def __init__(self, model: str | None = None):
+        self.model = model or get_chat_model()
         self.client = OpenAI(
             api_key=os.getenv("OPENAI_API_KEY"),
         )
