@@ -1,12 +1,12 @@
-# Aday Skorlama: Deterministik Çekirdek + Nedensellik
+# Aday Skorlama: Rubrik Kısıtlı, Toplu Karşılaştırmalı LLM Puanlaması
 
-Skor artık LLM tahmini değildir. Aynı aday + aynı sorgu → **her çağrıda aynı
-puan**, ve her puanın gerekçesi graph kenarlarına dayanan kanıt satırlarıyla
-açıklanır. LLM'in tek görevi anlatı üretmektir (özet, güçlü yönler, eksikler,
-öneri) — **skora dokunamaz**.
+Puanı LLM verir, ama serbest değil: neyin puanlanacağını ve puan bantlarının ne
+anlama geldiğini bir **rubrik** belirler ve tüm adaylar **tek çağrıda birlikte**
+değerlendirilir, böylece puanlar birbirine göre anlam kazanır.
 
-**Kod:** [`src/scoring/deterministic.py`](../src/scoring/deterministic.py) (saf matematik)
-· [`src/candidate_scorer.py`](../src/candidate_scorer.py) (hibrit orkestrasyon)
+**Kod:** [`src/candidate_scorer.py`](../src/candidate_scorer.py) ·
+[`src/graph_retriever.py`](../src/graph_retriever.py) (profil bağlamı) ·
+[`src/agent/graph.py`](../src/agent/graph.py) (eşik filtresi)
 
 ---
 
@@ -14,89 +14,92 @@ açıklanır. LLM'in tek görevi anlatı üretmektir (özet, güçlü yönler, e
 
 ```mermaid
 flowchart LR
-    Q["Sorgu"] --> E["QueryExpander.expand\n(LLM — sorgu başına 1 kez)"]
-    E --> R["Requirements\n{skills, positions, min_years}"]
-    G["GraphRetriever\naday bağlamı"] --> S
-    R --> S["score_candidate\nDETERMİNİSTİK"]
-    S --> D["{score, breakdown,\nevidence, unverified}"]
-    D --> N["LLM anlatı\n(ozet/guclu/eksik/oneri)"]
-    N --> O["API cevabı"]
-    D -- "LLM hata verirse\nskor yine döner" --> O
+    Q["Sorgu"] --> R["retrieval\n(en alakalı ~20 aday)"]
+    R --> G["GraphRetriever\nher aday için 2-hop profil"]
+    G --> B["score_many\nTEK toplu LLM çağrısı\n(rubrik + karşılaştırma)"]
+    B --> F["eşik filtresi\nscore >= 30"]
+    F --> O["API cevabı\n(final seçimi başta, gerisi skora göre)"]
+    B -- "toplu çağrı hata verirse" --> S["aday başına tek tek puanlama"]
+    S --> F
 ```
-
-`min_years` sorgudan regex ile çıkarılır (`"5 yıl"`, `"en az 3 yıllık"`);
-skill/pozisyon listeleri expander çıktısından gelir. Expander LLM'i çökerse
-gereksinimler boş kalır ama hat çalışmaya devam eder.
 
 ---
 
-## Formül
+## Rubrik
 
-```
-score = 100 × Σ(ağırlık_i × alt_skor_i) / Σ(ağırlık_i)    (uygulanabilir bileşenler üzerinden)
-```
+`_RUBRIC` altı kuraldan oluşur; özü şudur:
 
-| Bileşen | Ağırlık | Nasıl hesaplanır | Gerekçe |
-|---|---|---|---|
-| `skill_match` | 0.40 | İstenen her skill için adaydaki en iyi eşleşme: tam=1.0, kısmi (substring / Jaccard≥0.5 token kesişimi)=0.7. Eşleşme `SAHIP.seviye` çarpanıyla (novice 0.5 / intermediate 0.75 / expert 1.0, veri yoksa 0.75) ve `sure_yil` çarpanıyla (min(1, 0.7+0.1×yıl)) ölçeklenir. Ortalaması alınır. | Teknik uyum ana sinyaldir |
-| `position_match` | 0.25 | İstenen pozisyonlar ↔ adayın `POZISYONUNDA` geçmişi, en iyi eşleşme | Rol deneyimi ikinci sinyal |
-| `evidence_bonus` | 0.15 | Eşleşen skill'lerin kaçı `KULLANDI` / `SERTIFIKA_KANITLAR` / `EGITIM_KAZANDIRDI` kenarlarıyla destekli (destekli/eşleşen oranı) | CV'de "bilirim" demek ile projede kullanmış olmak aynı değildir |
-| `experience_match` | 0.20 | Sorguda yıl kriteri varsa: `CALISTI` baslangic/bitis yıllarından toplam deneyim / istenen yıl (üst sınır 1.0) | Süre kriteri açık istekse ölçülür |
+| Kural | Neden |
+|---|---|
+| Yalnızca sorguda **açıkça istenen** kriterler puanlanır | Sorguda geçmeyen bir eksiklik (ör. deneyim) adayı cezalandırmamalı |
+| İstenen tüm kriterler karşılanıyorsa **90-100**; tek kriterli sorgu tam karşılanıyorsa **100** | "MEF mezunu" arandığında MEF mezunu adayın puanı tam olmalı; eskiden bu aday 0 alıp "uygun değil" damgası yiyordu |
+| Kısmen karşılanıyorsa orantılı **40-85**, ana kriter yoksa **40 altı** | Bantların anlamı sabitlenir, model rastgele orta puan vermez |
+| İstenmeyen şey için **ceza yok** | Sorgunun kapsamı dışına çıkılmaz |
+| Profilde olmayan bilgi **uydurulmaz** | Halüsinasyon yerine "karşılanmadı" |
+| Tüm 0-100 aralığı kullanılır | Herkesin 55 aldığı sıkışma önlenir |
 
-**Null-aware yeniden normalizasyon:** Bir bileşen uygulanamıyorsa (sorguda yıl
-kriteri yok; yıl kriteri var ama CV'de tarih verisi yok) o bileşen paydan ve
-paydadan **düşer** — aday cezalandırılmaz. Doğrulanamayan kriter `unverified`
-listesine yazılır: `"Minimum 5 yıl deneyim kriteri CV'de doğrulanamadı"`.
-Testle garanti edilir: kriter doğrulanamadığında skor, kriter hiç olmasaydı
-çıkacak skorla aynıdır.
-
-Jenerik token koruması: "Embedded Engineer" ↔ "Backend Engineer" yalnızca
-"Engineer" ortak diye eşleşmez (Jaccard 1/3 < 0.5).
+Eşit derecede uyan adaylara **aynı puanı vermek serbesttir**: yapay fark
+üretilmez, eşitler arasındaki seçim kullanıcıya bırakılır.
 
 ---
 
-## Nedensellik (evidence) örneği
+## Toplu karşılaştırmalı çağrı
 
-```json
-{
-  "score": 84,
-  "breakdown": {
-    "skill_match": 1.0,
-    "position_match": 0.7,
-    "evidence_bonus": 1.0,
-    "experience_match": null
-  },
-  "evidence": [
-    "Python: SAHIP(expert) + KULLANDI(proje_api) + EGITIM_KAZANDIRDI(egitim_itu)",
-    "Backend Engineer: POZISYONUNDA (aranan: Backend Developer)"
-  ],
-  "unverified": []
-}
-```
+`score_many` tüm adayları tek prompt'a koyar (`_BATCH_PROMPT`). Üç faydası var:
 
-Her evidence satırı bir graph yoludur: hangi kenar(lar) bu puanı ürettiyse
-adı geçer. HR kullanıcısı "neden 84?" sorusunun cevabını satır satır görür.
+1. **Karşılaştırma:** model adayları yan yana görür, puanlar birbirine göre tutarlı olur. Aday başına ayrı çağrıda model diğerlerini görmediği için herkese 90 verebiliyordu.
+2. **Hız ve maliyet:** 20 çağrı yerine 1 çağrı — puanlama ~70 saniyeden ~25 saniyeye indi.
+3. **Tek standart:** aynı çağrı içinde tek bir değerlendirme ölçütü uygulanır.
+
+**Position bias önlemi:** adaylar prompt'a sorguya göre tohumlanmış rastgele
+sırayla konur ve "önce hepsini oku, sıradaki yeri puanı etkilemesin" denir.
+
+**Güvenlik ağı:** toplu yanıt bozulur veya bir adayı atlarsa, o aday
+`score()` ile tek tek puanlanır; hat çökmez.
 
 ---
 
-## LLM'in Sınırı
+## Profil bağlamı ve skill augmentation
 
-`CandidateScorer._narrative` LLM'e profili **ve** deterministik dökümü verir;
-sistem promptu açıkça "puanı sen vermeyeceksin" der. LLM çıktısından yalnızca
-`ozet / guclu_yonler / eksikler / oneri` alanları alınır. LLM çağrısı
-başarısız olursa skor ve kanıtlar yine döner; anlatı alanları boş kalır,
-`unverified` notları `eksikler`e taşınır.
+`GraphRetriever.get_candidate_context` adayın 2-hop komşuluğunu çeker. Kritik
+nokta: bir adayın **efektif** beceri kümesi yalnızca `SAHIP` kenarları değildir.
+Bazı CV'lerde çıkarım beceriyi adaya değil sadece projeye bağlar; bu adaylar
+"beceriksiz" görünüp aramadan düşüyordu. Bu yüzden `_augment_skills`,
+`KULLANDI` (proje), `EGITIM_KAZANDIRDI` ve `SERTIFIKA_KANITLAR` yollarıyla
+kanıtlanan becerileri de profile ekler ve `source` alanıyla etiketler
+(`[proje]`, `[egitim]`, `[sertifika]`), böylece LLM kanıtın dolaylı olduğunu görür.
 
-## Test
+**Deneyim hesabı koddan gelir, LLM'den değil:** `_total_experience_years`
+`CALISTI` tarihlerinden toplam deneyimi hesaplar ve **örtüşen dönemleri
+birleştirir**. Birleştirme olmadan, aynı yıllarda birden çok pozisyonu olan bir
+hekim "147 yıl deneyim" olarak görünüyordu; birleştirmeyle aynı profil 32 yıl
+veriyor. LLM tarih aritmetiğinde zayıf olduğu için bu sayı ona hazır verilir.
 
-```bash
-python -m pytest tests/test_scoring.py -v
-```
+---
 
-Kapsam: determinizm (aynı girdi → aynı çıktı), seviye ve kanıt bonusunun yönü,
-yıl kriterinin karşılanma/kısmi/doğrulanamama durumları, boş gereksinim (12 test).
+## Eşik ve rozet
 
-## Feedback Adjustment
+- **Rozet** (`oneri`) puandan **türetilir** (`_oneri_from_score`): ≥65 "evet", ≥40 "belki", altı "hayır". Böylece rozet ile sayı çelişemez; eskiden 85 puanlı aday "belki" görünebiliyordu.
+- **Eşik:** `run_agent` içinde `_MIN_SCORE = 30` altındaki adaylar cevaptan **düşer**. Eskiden ajan listeyi beşe tamamlamak için alakasız adayı 0 puanla da olsa listeliyordu; artık uygun aday azsa az gösterilir.
 
-Bkz. [feedback-loop.md](feedback-loop.md) — benzer sorgulardaki 👍/👎 geri
-bildirimleri skoru en fazla ±5 puan oynatır.
+---
+
+## Neden deterministik skordan vazgeçildi
+
+Önceki sürümde skor deterministik bir çekirdekten (ağırlıklı `skill_match`,
+`position_match`, `evidence_bonus`, `experience_match`) geliyordu ve LLM yalnızca
+anlatı üretiyordu. Tekrarlanabilir olması avantajdı, ancak
+[`evaluation/eval_scoring.py`](../evaluation/eval_scoring.py) ile ölçünce iki
+yapısal kusur çıktı:
+
+1. `skill_match`, sorgu genişletmesinden gelen **on terimin tamamı** üzerinden ortalama alıyordu; bu on terimden ikisine sahip gerçek bir eşleşme 0.05 alıyor, toplam puan 100 üzerinden 3 çıkıyordu. Yani her aday "uygunsuz" görünüyordu. Toplama düzeltilince (yalnızca eşleşen becerilerin ortalaması + hafif kapsam bonusu) gold adayların ortalama puanı **~10'dan ~27'ye** çıktı, distractor'lar ~3.5'te kaldı, precision 0.95 korundu.
+2. Sorgu genişletici Türkçe terim üretirken beceriler grafta çoğunlukla İngilizce; salt sözcüksel eşleşme bariz eşdeğerleri bile kaçırıyordu. Ölçülen kosinüs değerlerine göre kalibre edilmiş anlamsal eşleşme katmanı eklendi ([`src/scoring/semantic.py`](../src/scoring/semantic.py)), ancak **bu benchmark ile faydası kanıtlanamadı**: gold küme sözcüksel tanımlı olduğu için lexical zaten yakalıyor. Katman ayrımı bozmadığı ve diller arası eşleşmeyi ilkesel olarak mümkün kıldığı için korundu.
+
+Bu ölçümlerden sonra deterministik bileşenin final puana katkısı kaldırıldı ve
+puanlama tamamen rubrik kısıtlı LLM'e devredildi. `src/scoring/deterministic.py`
+dosyası **hâlâ kullanılıyor**, ama yalnızca deneyim yılı hesabı için —
+puanlamada değil.
+
+**Kabul edilen ödünç:** saf LLM puanlaması temperature 0'da bile tam
+deterministik değildir; yakın puanlı adayların sıralaması çalıştırmalar arasında
+hafif değişebilir. Eşit puana izin verilmesi bu etkiyi azaltır.

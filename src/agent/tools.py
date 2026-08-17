@@ -64,15 +64,30 @@ _POOL_PER_LABEL = 25   # her label'dan çekilen hit sayısı (havuz)
 _CANDIDATE_LIMIT = 20  # LLM'e giden, alakaya göre sıralı aday sayısı
 
 
+# Bu mesafenin üstündeki hit'ler alaka hesabına GİRMEZ. Gözlem (text-embedding-
+# 3-large, cosine distance): gerçek eşleşmeler ~0.3-1.0, jenerik/alakasız
+# düğümler ("Problem çözme", "İletişim becerileri") ~1.1+.
+_MAX_HIT_DISTANCE = 1.05
+
+
 def _relevance_ranked_candidates(session, hits, limit=_CANDIDATE_LIMIT):
     """Adayları vektör alakasına göre sıralar (keyfi LIMIT yerine).
 
     Her adayın skoru: bağlı olduğu hit düğümlerinin yakınlık ağırlıklarının
     toplamı — böylece hem GÜÇLÜ eşleşen hem de BİRDEN ÇOK kritere değen adaylar
     öne çıkar. En iyi `limit` aday döner.
+
+    İki koruma (aksi hâlde 10+ jenerik zayıf hit'i olan alakasız aday, 3 güçlü
+    hit'i olan gerçek adayı geçebiliyordu):
+    - _MAX_HIT_DISTANCE üstü hit'ler tamamen atılır.
+    - Ağırlık küpe yükseltilir: zayıf hit'in katkısı güçlünün katbekat altında
+      kalır (0.3 mesafe → 0.46, 1.0 mesafe → 0.13). Nitelik > nicelik.
     """
-    # distance küçük → ağırlık büyük (her zaman pozitif, monoton azalan)
-    weight = {h["id"]: 1.0 / (1.0 + max(0.0, float(h["score"]))) for h in hits}
+    weight = {
+        h["id"]: (1.0 / (1.0 + max(0.0, float(h["score"])))) ** 3
+        for h in hits
+        if float(h["score"]) <= _MAX_HIT_DISTANCE
+    }
     if not weight:
         return []
     rows = session.run(_RANK_QUERY, ids=list(weight.keys())).data()

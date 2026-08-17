@@ -51,10 +51,6 @@ graph LR
 İlişki uç-nokta kuralları kod olarak `REL_ENDPOINTS: dict[type, (source, target)]`
 sabitindedir; `SAHIP.seviye ∈ {novice, intermediate, expert}` (`SEVIYE_VALUES`).
 
-**Sistem seviyesi (extraction şeması DIŞI):** `GeriBildirim` node'u ve
-`HAKKINDA` ilişkisi (bkz. [feedback-loop.md](feedback-loop.md)) —
-`ALL_NODE_LABELS`'a dahil değildir, LLM bunları üretemez.
-
 ## ID Formatı
 
 ```

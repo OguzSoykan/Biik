@@ -35,17 +35,22 @@ flowchart TD
 | `vector_search_candidates` | Benzerlik temelli arama |
 | `hyde_search` | Sonuç < 5 ise fallback (hipotetik CV embedding'i) |
 | `get_candidate_profile` | Tek adayın 2-hop subgraph'ı |
-| `score_candidate` / `rank_candidates` | Deterministik skor + LLM anlatısı (bkz. skorlama.md) |
+| `score_candidate` / `rank_candidates` | Rubrik kısıtlı toplu LLM puanlaması (bkz. skorlama.md) |
 
 ## Hafıza Modeli
 
+> **Durum:** Bu mekanizma backend'de mevcuttur ama **arayüz tarafından
+> kullanılmamaktadır.** `session_id` yeniden kullanıldığında `scored_candidates`
+> havuzu (add-reducer olduğu için) turlar arasında **birikiyordu**; sonuç olarak
+> ikinci ve alakasız bir arama, önceki sorgunun adaylarını geri döndürüyordu.
+> Bu yüzden arayüz artık `session_id` göndermiyor ve her arama bağımsızdır.
+> API tüketicileri isterse alanı kullanmaya devam edebilir; takip sorusu
+> özelliği yeniden açılacaksa önce havuzun tur başına sıfırlanması gerekir.
+
 - `graph.compile(checkpointer=MemorySaver())` — thread bazlı konuşma hafızası.
 - `POST /recommend` body'sinde `session_id` alanı: verilirse `thread_id` olarak
-  kullanılır ve önceki mesajlar bağlama dahil olur → **"bunlardan Ankara'da
-  olanlar?" gibi takip soruları çalışır**. Verilmezse yeni UUID üretilir ve
-  cevapta döner; FE bunu saklayıp sonraki isteklere ekler.
-- `scored_candidates` havuzu da session'da birikir — takip sorusunda önceki
-  turda puanlanan adayların detayı kullanılabilir.
+  kullanılır ve önceki mesajlar bağlama dahil olur. Verilmezse yeni UUID
+  üretilir ve cevapta döner.
 - MemorySaver **süreç içi**dir: API yeniden başlarsa hafıza sıfırlanır.
   Kalıcılık gerekirse `SqliteSaver`'a geçilebilir (tek satır değişiklik).
 

@@ -99,7 +99,11 @@ def test_iteration_limit_forces_final(fake_tool):
     assert client.chat.completions.create.call_count == agent_graph._MAX_ITERATIONS + 1
 
 
-def test_scored_candidates_matched_to_final_ids():
+def test_final_ids_come_first_then_remaining_scored():
+    """Final'in seçtikleri başta gelir, ardından puanlanmış DİĞER adaylar skora göre.
+
+    UI ilk 5'i gösterip gerisini 'tümünü göster' ile açtığı için cevap kırpılmaz.
+    """
     rank_tool = MagicMock()
     rank_tool.invoke.return_value = [
         {"id": "aday_jane", "name": "Jane", "score": 90},
@@ -112,8 +116,27 @@ def test_scored_candidates_matched_to_final_ids():
             _llm_response(content="Bitti"),
             _final_json(answer="1 aday", ids=["aday_john"]),  # final sadece John'u seçti
         ])
-    assert [c["id"] for c in result["candidates"]] == ["aday_john"]
+    # John final'in seçimi olduğu için başta; Jane puanı daha yüksek olsa da arkada
+    assert [c["id"] for c in result["candidates"]] == ["aday_john", "aday_jane"]
     assert result["candidates"][0]["score"] == 70
+
+
+def test_low_scoring_candidates_are_filtered_out():
+    """Eşik altı (alakasız) adaylar cevaba girmez — 0 puanlı kart gösterilmez."""
+    rank_tool = MagicMock()
+    rank_tool.invoke.return_value = [
+        {"id": "aday_jane", "name": "Jane", "score": 90},
+        {"id": "aday_zero", "name": "Zero", "score": 0},
+        {"id": "aday_low", "name": "Low", "score": agent_graph._MIN_SCORE - 1},
+    ]
+    with patch.dict(agent_graph._TOOL_MAP, {"rank_candidates": rank_tool}):
+        result, _ = _run_with_llm([
+            _llm_response(tool_calls=[{"id": "t1", "name": "rank_candidates",
+                                       "args": {"query": "q", "aday_ids": ["aday_jane"]}}]),
+            _llm_response(content="Bitti"),
+            _final_json(answer="1 aday", ids=["aday_jane"]),
+        ])
+    assert [c["id"] for c in result["candidates"]] == ["aday_jane"]
 
 
 def test_final_llm_failure_returns_graceful_error(fake_tool):

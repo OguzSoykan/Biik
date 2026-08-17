@@ -20,6 +20,7 @@ from src.config import get_chat_model
 logger = logging.getLogger(__name__)
 
 _MAX_ITERATIONS = 8
+_MIN_SCORE = 30  # bu puanın altındaki adaylar sonuç listesine girmez
 
 _SYSTEM_PROMPT = """\
 Sen BiIK adlı bir HR arama asistanısın. Kullanıcı sana aday arama sorguları yapar.
@@ -51,8 +52,9 @@ Dürüstlük kuralları:
 - cypher_search bir adayı yapısal kriterle (isim/üniversite/şirket/sertifika)
   bulduysa o kriteri karşıladığını KABUL et. "Kriteri karşılamıyor" DEME —
   yalnızca genel uygunluk/puan hakkında yorum yap.
-- Arama sonuç döndürdüyse, kriterlere tam uymasa bile en yakın adayları listele
-  ve düşük puanı gerekçesiyle açıkla.
+- YALNIZCA kriterleri en azından kısmen karşılayan adayları öner. Ana kriteri
+  hiç karşılamayan (çok düşük puanlı) adayı listeye KOYMA — sayıyı doldurmak
+  için alakasız aday ekleme; uygun aday azsa az göster ve bunu söyle.
 - Araçlar hata veriyorsa (örn. veritabanı bağlantısı yok) veya veritabanı
   gerçekten boşsa bunu AÇIKÇA söyle — aday uydurma, olmayan sonucu varmış
   gibi gösterme.
@@ -72,6 +74,8 @@ SADECE şu JSON formatında yanıt ver:
  "candidate_ids": ["<aday_id>", ...]}
 
 candidate_ids: cevapta önerdiğin adayların ID'leri, en iyiden kötüye sıralı, en fazla 5.
+Yalnızca kriterleri en azından kısmen karşılayanları koy — çok düşük puanlı /
+alakasız adayları sayı doldurmak için EKLEME.
 Hiç aday bulunamadıysa candidate_ids boş liste olur ve answer bunu dürüstçe açıklar.
 """
 
@@ -328,6 +332,10 @@ def run_agent(query: str, session_id: str | None = None) -> dict:
         reverse=True,
     )
     candidates.extend(rest)
+
+    # Ana kriteri karşılamayan (eşik altı) adaylar sonuçtan elenir — "0 puanlı
+    # aday neden listede?" durumunu engeller. Eşik, "hayır" bandının altıdır.
+    candidates = [c for c in candidates if c.get("score", 0) >= _MIN_SCORE]
 
     return {
         "answer": final["answer"],
