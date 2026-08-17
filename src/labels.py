@@ -134,6 +134,51 @@ REL_PROPS: dict[str, tuple[str, ...]] = {
 SEVIYE_VALUES = {"novice", "intermediate", "expert"}
 
 # ---------------------------------------------------------------------------
+# SİSTEM SEVİYESİ node/ilişkiler — CV extraction ŞEMASINA DAHİL DEĞİLDİR.
+# LLM bunları üretemez (ALL_NODE_LABELS / ALL_REL_TYPES dışındadır) ve
+# graph_validator bunlara bakmaz. Kullanıcı verisidir: grafın yeniden
+# kurulmasında SİLİNMEMELİDİR (bkz. reset.py SYSTEM_LABELS koruması).
+# ---------------------------------------------------------------------------
+NODE_ILAN = "Ilan"          # HR kullanıcısının oluşturduğu özel aday listesi
+REL_ICERIR = "ICERIR"       # Ilan → Aday (properties: sira, durum, notu, eklendi)
+                            # NOT: "not" Cypher anahtar kelimesi olduğu için "notu"
+
+SYSTEM_NODE_LABELS = {NODE_ILAN}
+SYSTEM_REL_TYPES = {REL_ICERIR}
+
+# Ilan.ICERIR.durum için izin verilen değerler
+ILAN_DURUMLARI = ("incelenecek", "gorusuldu", "elendi", "teklif")
+
+# Ilan.ICERIR.departman — adayın ilan içinde etiketlendiği alan.
+# Renk sadece bir TOKEN'dır; gerçek CSS sınıfları arayüzde tanımlıdır
+# (Tailwind'in sınıfları derleyebilmesi için statik olmaları gerekir).
+# "yaka" alanı arayüzdeki açıklama kutusunda gösterilir.
+DEPARTMANLAR: tuple[dict[str, str], ...] = (
+    {"key": "muhendislik", "ad": "Mühendislik / Teknoloji", "renk": "blue",
+     "yaka": "Beyaz yaka", "aciklama": "Yazılım, donanım, veri, IT"},
+    {"key": "yonetim", "ad": "Yönetim / Liderlik", "renk": "red",
+     "yaka": "Beyaz yaka", "aciklama": "Direktör, müdür, takım lideri"},
+    {"key": "satis", "ad": "Satış / Pazarlama", "renk": "orange",
+     "yaka": "Beyaz yaka", "aciklama": "Satış, pazarlama, iş geliştirme"},
+    {"key": "finans", "ad": "Finans / Muhasebe", "renk": "emerald",
+     "yaka": "Beyaz yaka", "aciklama": "Muhasebe, denetim, finansal analiz"},
+    {"key": "ik", "ad": "İnsan Kaynakları", "renk": "purple",
+     "yaka": "Beyaz yaka", "aciklama": "İşe alım, özlük, eğitim"},
+    {"key": "hukuk", "ad": "Hukuk / Uyum", "renk": "slate",
+     "yaka": "Beyaz yaka", "aciklama": "Hukuk müşavirliği, mevzuat, uyum"},
+    {"key": "saglik", "ad": "Sağlık", "renk": "teal",
+     "yaka": "Beyaz yaka", "aciklama": "Hekim, hemşire, sağlık teknisyeni"},
+    {"key": "egitim", "ad": "Eğitim / Akademik", "renk": "indigo",
+     "yaka": "Beyaz yaka", "aciklama": "Öğretmen, akademisyen, eğitmen"},
+    {"key": "operasyon", "ad": "Operasyon / Üretim", "renk": "amber",
+     "yaka": "Mavi yaka", "aciklama": "Üretim, lojistik, depo, kalite"},
+    {"key": "saha", "ad": "Saha / Teknik Servis", "renk": "stone",
+     "yaka": "Mavi yaka", "aciklama": "Bakım, montaj, tesisat, şantiye"},
+)
+
+DEPARTMAN_KEYS = tuple(d["key"] for d in DEPARTMANLAR)
+
+# ---------------------------------------------------------------------------
 # Embedding label'ları — openai_embedder ve memgraph_writer ortak kaynağı
 # ---------------------------------------------------------------------------
 EMBEDDABLE_LABELS = {

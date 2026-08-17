@@ -11,7 +11,10 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import candidates, convert, embed, extract, ingest, process, recommend, reindex, search, write
+from api.routes import (
+    candidates, convert, embed, extract, ilanlar, ingest, process, recommend,
+    reindex, search, write,
+)
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -72,6 +75,7 @@ async def startup():
 # ---------------------------------------------------------------------------
 
 app.include_router(candidates.router, tags=["candidates"])
+app.include_router(ilanlar.router, tags=["ilanlar"])
 app.include_router(ingest.router, tags=["ingest"])
 app.include_router(convert.router, tags=["convert"])
 app.include_router(extract.router, tags=["extract"])

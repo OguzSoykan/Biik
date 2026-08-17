@@ -14,3 +14,12 @@ logs/
 
 # Editör / workspace
 *.code-workspace
+
+# Üretilen çalışma dosyaları — kodla versiyonlanmaz
+# (gitignore satır sonu yorumu desteklemez, açıklamalar ayrı satırda)
+# ölçüm cache'i
+evaluation/.keyword_cache.json
+# analiz çıktısı, script ile yeniden üretilir
+scripts/skill_merge_plan.json
+# yerel geri-alma durumu, veritabanına özel
+scripts/skill_merge_backup*.json

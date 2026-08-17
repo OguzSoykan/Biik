@@ -15,10 +15,21 @@ Yalnızca JSON döndür:
 {
   "expanded_terms": ["<terim 1>", "<terim 2>", ...],
   "related_positions": ["<pozisyon 1>", ...],
-  "core_skills": ["<skill 1>", ...]
+  "core_skills": ["<skill 1>", ...],
+  "search_keywords": ["<anahtar terim 1>", ...]
 }
 
 Kural: gerçekten ilgili terimleri ekle, tahmin etme. Maksimum 10 öğe per liste.
+
+"search_keywords" DİĞERLERİNDEN FARKLIDIR — bunlar veritabanında birebir kelime
+araması için kullanılacak:
+- Terimleri CV'de YAZILDIĞI GİBİ, yani İngilizce ve kanonik biçimde yaz
+  ("Veri analizi" değil "Data Analysis"; "makine öğrenmesi" değil "Machine Learning").
+- Yalnızca ARANABİLİR somut beceri/teknoloji/pozisyon adları koy: "Python", "SAP",
+  "Kubernetes", "C++", "Backend Developer".
+- Jenerik kelime KOYMA: "deneyim", "bilgi", "iyi", "kıdemli", "experience", "skills".
+- Kısaltmayı ve açık hâlini birlikte ver: "ML" ve "Machine Learning" gibi.
+- Sorguda geçmeyen ama zorunlu olan bir şeyi uydurma; en fazla 8 terim.
 """
 
 _HYDE_PROMPT = """\
@@ -44,8 +55,9 @@ class QueryExpander:
     def expand(self, query: str) -> dict:
         """
         Sorguyu genişletir.
-        Döner: {expanded_terms, related_positions, core_skills, all_terms}
+        Döner: {expanded_terms, related_positions, core_skills, search_keywords, all_terms}
         all_terms: orijinal query + tüm genişletilmiş terimler (tek string)
+        search_keywords: kelime tabanlı (lexical) arama için İngilizce/kanonik terimler
         """
         try:
             response = self.client.chat.completions.create(
@@ -60,6 +72,8 @@ class QueryExpander:
             data = json.loads(response.choices[0].message.content)
         except Exception:
             data = {"expanded_terms": [], "related_positions": [], "core_skills": []}
+
+        data.setdefault("search_keywords", [])
 
         all_terms = [query] + data.get("expanded_terms", []) + data.get("core_skills", [])
         data["all_terms"] = " ".join(dict.fromkeys(all_terms))  # deduplicate, order preserved

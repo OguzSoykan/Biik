@@ -1,7 +1,8 @@
 """
 Tüm işlenmiş verileri temizler ve yeniden işlemeye hazırlar:
   1. output/*.json ve output/*.written silinir
-  2. Memgraph'taki tüm node ve ilişkiler silinir
+  2. Memgraph'taki CV bilgi grafı silinir — kullanıcının Ilan (aday listesi)
+     düğümleri KORUNUR, çünkü bunlar yeniden işlemeyle üretilmez
   3. Vector index'ler drop edilir (MemgraphWriter.__init__ yeniden oluşturacak)
 
 Çalıştırma:
@@ -34,7 +35,7 @@ def clean_output_dir():
 
 def clean_memgraph():
     from neo4j import GraphDatabase
-    from src.labels import ALL_NODE_LABELS, VECTOR_INDEX_LABELS
+    from src.labels import ALL_NODE_LABELS, SYSTEM_NODE_LABELS, VECTOR_INDEX_LABELS
 
     uri = os.getenv("MEMGRAPH_URI", "bolt://localhost:7687")
     user = os.getenv("MEMGRAPH_USER", "")
@@ -45,9 +46,23 @@ def clean_memgraph():
     driver = GraphDatabase.driver(uri, auth=auth)
 
     with driver.session() as session:
-        # Tüm node ve ilişkileri sil
-        result = session.run("MATCH (n) DETACH DELETE n")
-        print("[memgraph] Tüm node ve ilişkiler silindi.")
+        # CV bilgi grafını sil — ama KULLANICI VERİSİNİ (Ilan listeleri) koru.
+        # Bu düğümler extraction şemasının dışındadır ve yeniden işlemeyle
+        # üretilmezler; silinirlerse kullanıcının ilanları ve notları kaybolur.
+        kept = session.run(
+            "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $keep) RETURN count(n) AS c",
+            keep=list(SYSTEM_NODE_LABELS),
+        ).single()["c"]
+
+        session.run(
+            "MATCH (n) WHERE NOT any(l IN labels(n) WHERE l IN $keep) DETACH DELETE n",
+            keep=list(SYSTEM_NODE_LABELS),
+        )
+        print("[memgraph] CV bilgi grafı silindi.")
+        if kept:
+            print(f"[memgraph] Korunan kullanıcı verisi: {kept} {'/'.join(SYSTEM_NODE_LABELS)} düğümü")
+            print("[memgraph] (İlanlardaki aday bağları yeniden işlemeden sonra "
+                  "aday ID'leri aynı kaldığı için geçerliliğini korur.)")
 
         # Vector index'leri drop et
         for label in VECTOR_INDEX_LABELS:
